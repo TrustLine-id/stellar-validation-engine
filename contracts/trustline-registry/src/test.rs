@@ -16,14 +16,107 @@ fn setup() -> (Env, Address, TrustlineRegistryClient<'static>) {
 }
 
 #[test]
-fn oracle_grant_and_revoke() {
-    let (env, _admin, client) = setup();
+fn oracle_add_and_remove() {
+    let (env, admin, client) = setup();
     let oracle = Address::generate(&env);
     assert!(!client.is_oracle(&oracle));
-    client.set_oracle(&oracle, &true);
+    client.add_oracle(&oracle);
     assert!(client.is_oracle(&oracle));
-    client.set_oracle(&oracle, &false);
+    // The admin is the first guardian
+    assert_eq!(client.guardians(), soroban_sdk::vec![&env, admin.clone()]);
+    client.remove_oracle(&admin, &oracle);
     assert!(!client.is_oracle(&oracle));
+}
+
+#[test]
+fn only_guardians_remove_oracles() {
+    let (env, _admin, client) = setup();
+    let oracle = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    client.add_oracle(&oracle);
+
+    assert_eq!(
+        client.try_remove_oracle(&stranger, &oracle),
+        Err(Ok(Error::NotGuardian))
+    );
+    client.grant_guardian(&guardian);
+    assert!(client.is_guardian(&guardian));
+    client.remove_oracle(&guardian, &oracle);
+    assert!(!client.is_oracle(&oracle));
+
+    client.revoke_guardian(&guardian);
+    assert!(!client.is_guardian(&guardian));
+    client.add_oracle(&oracle);
+    assert_eq!(
+        client.try_remove_oracle(&guardian, &oracle),
+        Err(Ok(Error::NotGuardian))
+    );
+}
+
+#[test]
+fn removing_an_oracle_needs_the_guardian_signature() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let id = env.register(TrustlineRegistry, (&admin,));
+    let client = TrustlineRegistryClient::new(&env, &id);
+    client
+        .mock_auths(&[MockAuth {
+            address: &admin,
+            invoke: &MockAuthInvoke {
+                contract: &id,
+                fn_name: "add_oracle",
+                args: (oracle.clone(),).into_val(&env),
+                sub_invokes: &[],
+            },
+        }])
+        .add_oracle(&oracle);
+    // No signature from the guardian (the admin)
+    assert!(client.try_remove_oracle(&admin, &oracle).is_err());
+    assert!(client.is_oracle(&oracle));
+}
+
+#[test]
+fn admin_transfer_waits_for_the_delay_and_the_new_admin() {
+    use soroban_sdk::testutils::Ledger as _;
+    let (env, admin, client) = setup();
+    let new_admin = Address::generate(&env);
+
+    assert_eq!(
+        client.try_accept_admin_transfer(),
+        Err(Ok(Error::NoPendingAdmin))
+    );
+    client.begin_admin_transfer(&new_admin);
+    let pending = client.pending_admin().unwrap();
+    assert_eq!(pending.new_admin, new_admin);
+    assert_eq!(
+        client.try_accept_admin_transfer(),
+        Err(Ok(Error::AdminTransferNotReady))
+    );
+
+    env.ledger()
+        .with_mut(|l| l.timestamp = pending.accept_after);
+    client.accept_admin_transfer();
+    assert_eq!(client.admin(), new_admin);
+    assert_eq!(client.pending_admin(), None);
+    // The old admin keeps the guardian right until the new admin revokes it
+    assert!(client.is_guardian(&admin));
+}
+
+#[test]
+fn admin_transfer_can_be_canceled() {
+    let (env, admin, client) = setup();
+    assert_eq!(
+        client.try_cancel_admin_transfer(),
+        Err(Ok(Error::NoPendingAdmin))
+    );
+    client.begin_admin_transfer(&Address::generate(&env));
+    client.cancel_admin_transfer();
+    assert_eq!(client.pending_admin(), None);
+    assert_eq!(client.admin(), admin);
 }
 
 #[test]
@@ -73,30 +166,58 @@ fn get_all_records_lists_live_keys_only() {
 }
 
 #[test]
-fn upgrade_emits_an_event_before_switching_code() {
-    use soroban_sdk::testutils::Events as _;
-    let env = Env::default();
-    env.mock_all_auths();
-    let admin = Address::generate(&env);
-    let id = env.register(TrustlineRegistry, (&admin,));
-    let client = TrustlineRegistryClient::new(&env, &id);
-    let wasm = soroban_sdk::Bytes::from_slice(
-        &env,
-        include_bytes!("../../../target/wasm32v1-none/release/trustline_registry.wasm"),
-    );
-    let hash = env.deployer().upload_contract_wasm(wasm);
-    client.upgrade(&hash);
-    use soroban_sdk::xdr::{ContractEventBody, ScVal};
-    let all = env.events().all().filter_by_contract(&id);
-    let event = all.events().last().expect("no event").clone();
-    let ContractEventBody::V0(body) = event.body;
-    let topics: std::vec::Vec<std::string::String> = body
-        .topics
-        .iter()
-        .map(|t| match t {
-            ScVal::Symbol(sym) => sym.to_utf8_string_lossy(),
-            other => panic!("non-symbol topic {other:?}"),
+fn version_is_2() {
+    let (_env, _admin, client) = setup();
+    assert_eq!(client.version(), 2);
+}
+
+#[test]
+fn admin_transfer_delay_changes_after_a_wait() {
+    use soroban_sdk::testutils::Ledger as _;
+    let (env, _admin, client) = setup();
+    let day = 86_400u64;
+    let start = env.ledger().timestamp();
+    assert_eq!(client.admin_transfer_delay(), 3 * day);
+
+    // A decrease applies after the difference with the current delay
+    client.change_admin_transfer_delay(&day);
+    assert_eq!(
+        client.pending_admin_transfer_delay(),
+        Some(PendingAdminDelay {
+            new_delay: day,
+            effect_after: start + 2 * day,
         })
-        .collect();
-    assert_eq!(topics, std::vec!["reg", "upgrade"]);
+    );
+    env.ledger().with_mut(|l| l.timestamp = start + 2 * day);
+    assert_eq!(client.admin_transfer_delay(), day);
+
+    // An increase applies after min(new delay, 5 days); a new change replaces it
+    let now = env.ledger().timestamp();
+    client.change_admin_transfer_delay(&(30 * day));
+    assert_eq!(
+        client.pending_admin_transfer_delay().unwrap().effect_after,
+        now + 5 * day
+    );
+    client.change_admin_transfer_delay(&(2 * day));
+    assert_eq!(
+        client.pending_admin_transfer_delay(),
+        Some(PendingAdminDelay {
+            new_delay: 2 * day,
+            effect_after: now + 2 * day,
+        })
+    );
+    client.rollback_admin_transfer_delay();
+    assert_eq!(client.pending_admin_transfer_delay(), None);
+    assert_eq!(client.admin_transfer_delay(), day);
+
+    client.begin_admin_transfer(&Address::generate(&env));
+    assert_eq!(client.pending_admin().unwrap().accept_after, now + day);
+}
+
+#[test]
+fn only_the_admin_changes_the_admin_transfer_delay() {
+    let (env, _admin, client) = setup();
+    env.set_auths(&[]);
+    assert!(client.try_change_admin_transfer_delay(&0).is_err());
+    assert!(client.try_rollback_admin_transfer_delay().is_err());
 }

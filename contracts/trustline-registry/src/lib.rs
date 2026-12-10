@@ -1,12 +1,15 @@
 #![no_std]
-
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Trustline Digital Asset Ltd.
 //! Trustline Registry (Soroban).
 //!
-//! - Oracle allowlist: `set_oracle` / `is_oracle`
+//! - Oracle allowlist: `add_oracle` / `remove_oracle` / `is_oracle`
+//! - Guardians: may only remove an oracle, at once (emergency, outside the admin's timelock)
 //! - Key → address records (sanctions lists, etc.): `set_record` / `get_record`
 //! - Enumeration: `get_all_records` via an on-chain key index
+//! - Admin transfer in two steps, after a delay (3 days initially, changed with `change_admin_transfer_delay`)
+//!
+//! Not upgradeable: every VE of the network reads `is_oracle` from this contract.
 //!
 //! Keys are hashed with keccak256 of the UTF-8 bytes.
 
@@ -16,9 +19,26 @@ use soroban_sdk::{
 
 mod events;
 use events::{
-    RegistryAdminTransferred, RegistryInit, RegistryOracleUpdated, RegistryRecordRemoved,
-    RegistryRecordSet, RegistryUpgraded,
+    RegistryAdminDelayCanceled, RegistryAdminDelayScheduled, RegistryAdminTransferCanceled,
+    RegistryAdminTransferStarted, RegistryAdminTransferred, RegistryGuardianUpdated, RegistryInit,
+    RegistryOracleUpdated, RegistryRecordRemoved, RegistryRecordSet,
 };
+
+/// Initial wait between `begin_admin_transfer` and `accept_admin_transfer`: 3 days, as for the VE. The
+/// admin changes it with `change_admin_transfer_delay`.
+pub const ADMIN_TRANSFER_DELAY_SECS: u64 = 3 * 86_400;
+
+/// Longest wait before an increase of the admin transfer delay takes effect: 5 days.
+pub const ADMIN_DELAY_INCREASE_WAIT_SECS: u64 = 5 * 86_400;
+
+/// A change of the admin transfer delay scheduled by `change_admin_transfer_delay`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingAdminDelay {
+    pub new_delay: u64,
+    /// Ledger timestamp from which `new_delay` applies.
+    pub effect_after: u64,
+}
 
 #[contract]
 pub struct TrustlineRegistry;
@@ -33,6 +53,23 @@ enum DataKey {
     RecordKeys,
     /// Whether a hashed key was already pushed into `RecordKeys`.
     KeySeen(BytesN<32>),
+    /// Accounts allowed to `remove_oracle`.
+    Guardians,
+    /// Admin transfer started by `begin_admin_transfer`, waiting for `accept_admin_transfer`.
+    PendingAdmin,
+    /// Admin transfer delay, when changed from `ADMIN_TRANSFER_DELAY_SECS`.
+    AdminTransferDelay,
+    /// Change of the admin transfer delay scheduled by `change_admin_transfer_delay`.
+    PendingAdminDelay,
+}
+
+/// An admin transfer waiting for the new admin to accept it.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingAdmin {
+    pub new_admin: Address,
+    /// Ledger timestamp from which `accept_admin_transfer` succeeds.
+    pub accept_after: u64,
 }
 
 #[contracterror]
@@ -41,12 +78,21 @@ enum DataKey {
 pub enum Error {
     Unauthorized = 1,
     EmptyKey = 2,
+    /// `remove_oracle` called by an account that is not a guardian.
+    NotGuardian = 3,
+    NoPendingAdmin = 4,
+    /// `accept_admin_transfer` before the admin transfer delay has passed.
+    AdminTransferNotReady = 5,
 }
 
 #[contractimpl]
 impl TrustlineRegistry {
+    /// The admin is also the first guardian.
     pub fn __constructor(env: Env, admin: Address) {
         env.storage().instance().set(&DataKey::Admin, &admin);
+        env.storage()
+            .instance()
+            .set(&DataKey::Guardians, &Vec::from_array(&env, [admin.clone()]));
         env.storage()
             .persistent()
             .set(&DataKey::RecordKeys, &Vec::<String>::new(&env));
@@ -58,30 +104,183 @@ impl TrustlineRegistry {
         env.storage().instance().get(&DataKey::Admin).unwrap()
     }
 
-    pub fn transfer_admin(env: Env, new_admin: Address) {
-        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
-        admin.require_auth();
-        env.storage().instance().set(&DataKey::Admin, &new_admin);
-        bump_instance(&env);
-        RegistryAdminTransferred {
-            old_admin: admin,
-            new_admin,
+    /// Current wait between `begin_admin_transfer` and `accept_admin_transfer`.
+    pub fn admin_transfer_delay(env: Env) -> u64 {
+        current_delay(&env)
+    }
+
+    /// Scheduled change of the admin transfer delay that has not taken effect yet.
+    pub fn pending_admin_transfer_delay(env: Env) -> Option<PendingAdminDelay> {
+        pending_delay(&env)
+    }
+
+    /// Admin: schedule a new admin transfer delay. An increase takes
+    /// effect after `min(new_delay, ADMIN_DELAY_INCREASE_WAIT_SECS)`, a decrease after the difference
+    /// between the current and the new delay, so a delay can never be shortened faster than it runs.
+    /// Replaces a change that has not taken effect yet.
+    pub fn change_admin_transfer_delay(env: Env, new_delay: u64) {
+        require_admin(&env);
+        let current = current_delay(&env);
+        let wait = if new_delay > current {
+            new_delay.min(ADMIN_DELAY_INCREASE_WAIT_SECS)
+        } else {
+            current - new_delay
+        };
+        let effect_after = env.ledger().timestamp().saturating_add(wait);
+        set_pending_delay(
+            &env,
+            Some(PendingAdminDelay {
+                new_delay,
+                effect_after,
+            }),
+        );
+        RegistryAdminDelayScheduled {
+            new_delay,
+            effect_after,
         }
         .publish(&env);
     }
 
-    /// Grant or revoke oracle publishing rights.
-    pub fn set_oracle(env: Env, oracle: Address, approved: bool) {
+    /// Admin: drop a scheduled change of the admin transfer delay that has not taken effect yet.
+    pub fn rollback_admin_transfer_delay(env: Env) {
+        require_admin(&env);
+        set_pending_delay(&env, None);
+    }
+
+    pub fn pending_admin(env: Env) -> Option<PendingAdmin> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Admin: start handing the registry over to `new_admin`, who can accept once the admin transfer
+    /// delay (`admin_transfer_delay`) has passed. Replaces any transfer already pending.
+    pub fn begin_admin_transfer(env: Env, new_admin: Address) {
+        require_admin(&env);
+        let accept_after = env.ledger().timestamp().saturating_add(current_delay(&env));
+        env.storage().instance().set(
+            &DataKey::PendingAdmin,
+            &PendingAdmin {
+                new_admin: new_admin.clone(),
+                accept_after,
+            },
+        );
+        bump_instance(&env);
+        RegistryAdminTransferStarted {
+            new_admin,
+            accept_after,
+        }
+        .publish(&env);
+    }
+
+    /// Admin: drop the pending transfer.
+    pub fn cancel_admin_transfer(env: Env) -> Result<(), Error> {
+        require_admin(&env);
+        let pending = Self::pending_admin(env.clone()).ok_or(Error::NoPendingAdmin)?;
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        bump_instance(&env);
+        RegistryAdminTransferCanceled {
+            new_admin: pending.new_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// New admin: complete the pending transfer, once the delay has passed. The new admin
+    /// signs, so an address nobody controls can never become admin.
+    pub fn accept_admin_transfer(env: Env) -> Result<(), Error> {
+        let pending = Self::pending_admin(env.clone()).ok_or(Error::NoPendingAdmin)?;
+        if env.ledger().timestamp() < pending.accept_after {
+            return Err(Error::AdminTransferNotReady);
+        }
+        pending.new_admin.require_auth();
+        let old_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        env.storage()
+            .instance()
+            .set(&DataKey::Admin, &pending.new_admin);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        bump_instance(&env);
+        RegistryAdminTransferred {
+            old_admin,
+            new_admin: pending.new_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Admin: grant oracle publishing rights.
+    pub fn add_oracle(env: Env, oracle: Address) {
         require_admin(&env);
         let key = DataKey::Oracle(oracle.clone());
-        if approved {
-            env.storage().persistent().set(&key, &true);
-            bump_persistent(&env, &key);
-        } else {
-            env.storage().persistent().remove(&key);
+        env.storage().persistent().set(&key, &true);
+        bump_persistent(&env, &key);
+        bump_instance(&env);
+        RegistryOracleUpdated {
+            oracle,
+            approved: true,
+        }
+        .publish(&env);
+    }
+
+    /// Guardian: revoke oracle publishing rights, at once. Proofs the oracle already published
+    /// stay valid until they expire.
+    pub fn remove_oracle(env: Env, guardian: Address, oracle: Address) -> Result<(), Error> {
+        guardian.require_auth();
+        if !Self::is_guardian(env.clone(), guardian) {
+            return Err(Error::NotGuardian);
+        }
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Oracle(oracle.clone()));
+        bump_instance(&env);
+        RegistryOracleUpdated {
+            oracle,
+            approved: false,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Accounts allowed to `remove_oracle`. The admin is the first one.
+    pub fn guardians(env: Env) -> Vec<Address> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Guardians)
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    pub fn is_guardian(env: Env, account: Address) -> bool {
+        Self::guardians(env).contains(&account)
+    }
+
+    /// Admin: let `account` remove oracles.
+    pub fn grant_guardian(env: Env, account: Address) {
+        require_admin(&env);
+        let mut list = Self::guardians(env.clone());
+        if !list.contains(&account) {
+            list.push_back(account.clone());
+            env.storage().instance().set(&DataKey::Guardians, &list);
         }
         bump_instance(&env);
-        RegistryOracleUpdated { oracle, approved }.publish(&env);
+        RegistryGuardianUpdated {
+            account,
+            enabled: true,
+        }
+        .publish(&env);
+    }
+
+    /// Admin: take the guardian right back from `account`.
+    pub fn revoke_guardian(env: Env, account: Address) {
+        require_admin(&env);
+        let mut list = Self::guardians(env.clone());
+        if let Some(i) = list.first_index_of(&account) {
+            list.remove(i);
+            env.storage().instance().set(&DataKey::Guardians, &list);
+        }
+        bump_instance(&env);
+        RegistryGuardianUpdated {
+            account,
+            enabled: false,
+        }
+        .publish(&env);
     }
 
     pub fn is_oracle(env: Env, oracle: Address) -> bool {
@@ -104,12 +303,7 @@ impl TrustlineRegistry {
         env.storage().persistent().set(&data_key, &addr);
         bump_persistent(&env, &data_key);
         bump_instance(&env);
-        RegistryRecordSet {
-            key,
-            hashed,
-            addr,
-        }
-        .publish(&env);
+        RegistryRecordSet { key, hashed, addr }.publish(&env);
         Ok(())
     }
 
@@ -163,19 +357,53 @@ impl TrustlineRegistry {
         Ok(())
     }
 
-    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) {
-        require_admin(&env);
-        RegistryUpgraded {
-            new_wasm_hash: new_wasm_hash.clone(),
-        }
-        .publish(&env);
-        env.deployer()
-            .update_current_contract(soroban_sdk::ContractExecutable::Wasm(new_wasm_hash));
-    }
-
     pub fn version(_env: Env) -> u32 {
-        3
+        2
     }
+}
+
+/// Current wait between `begin_admin_transfer` and `accept_admin_transfer`, including a scheduled change
+/// whose effect time has passed.
+fn current_delay(env: &Env) -> u64 {
+    match pending_delay_raw(env) {
+        Some(p) if env.ledger().timestamp() >= p.effect_after => p.new_delay,
+        _ => env
+            .storage()
+            .instance()
+            .get(&DataKey::AdminTransferDelay)
+            .unwrap_or(ADMIN_TRANSFER_DELAY_SECS),
+    }
+}
+
+/// Scheduled change of the admin transfer delay that has not taken effect yet.
+fn pending_delay(env: &Env) -> Option<PendingAdminDelay> {
+    pending_delay_raw(env).filter(|p| env.ledger().timestamp() < p.effect_after)
+}
+
+fn pending_delay_raw(env: &Env) -> Option<PendingAdminDelay> {
+    env.storage().instance().get(&DataKey::PendingAdminDelay)
+}
+
+/// Stores `pending`, first making a change whose effect time has passed the current delay (and reporting
+/// the cancellation of one that has not).
+fn set_pending_delay(env: &Env, pending: Option<PendingAdminDelay>) {
+    if let Some(old) = pending_delay_raw(env) {
+        if env.ledger().timestamp() >= old.effect_after {
+            env.storage()
+                .instance()
+                .set(&DataKey::AdminTransferDelay, &old.new_delay);
+        } else {
+            RegistryAdminDelayCanceled {}.publish(env);
+        }
+    }
+    match pending {
+        Some(p) => env
+            .storage()
+            .instance()
+            .set(&DataKey::PendingAdminDelay, &p),
+        None => env.storage().instance().remove(&DataKey::PendingAdminDelay),
+    }
+    bump_instance(env);
 }
 
 fn require_admin(env: &Env) {

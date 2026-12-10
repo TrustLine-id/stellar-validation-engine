@@ -39,7 +39,7 @@ esac
 
 ADDR="$(stellar keys address "$SOURCE")"
 echo "Deployer / registry admin: $ADDR"
-echo "Backend oracle (set_oracle): $BACKEND_ORACLE"
+echo "Backend oracle (add_oracle): $BACKEND_ORACLE"
 echo "Network: $NETWORK (chain_id=$CHAIN_ID)"
 
 strip_quotes() {
@@ -111,7 +111,7 @@ echo "REGISTRY=$REG_ID"
 
 echo "==> Authorizing backend oracle"
 stellar contract invoke --id "$REG_ID" --network "$NETWORK" --source-account "$SOURCE" -- \
-  set_oracle --oracle "$BACKEND_ORACLE" --approved true
+  add_oracle --oracle "$BACKEND_ORACLE"
 
 REG_VERSION="$(stellar contract invoke --id "$REG_ID" --network "$NETWORK" --source-account "$SOURCE" -- version | strip_quotes)"
 # Prefer on-chain value; fall back to source if invoke output is unexpected.

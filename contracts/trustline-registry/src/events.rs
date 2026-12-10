@@ -7,6 +7,17 @@ pub struct RegistryInit {
     pub admin: Address,
 }
 
+#[contractevent(topics = ["reg", "adm_start"], data_format = "vec")]
+pub struct RegistryAdminTransferStarted {
+    pub new_admin: Address,
+    pub accept_after: u64,
+}
+
+#[contractevent(topics = ["reg", "adm_cancel"], data_format = "single-value")]
+pub struct RegistryAdminTransferCanceled {
+    pub new_admin: Address,
+}
+
 #[contractevent(topics = ["reg", "admin"], data_format = "vec")]
 pub struct RegistryAdminTransferred {
     pub old_admin: Address,
@@ -32,7 +43,17 @@ pub struct RegistryRecordRemoved {
     pub hashed: BytesN<32>,
 }
 
-#[contractevent(topics = ["reg", "upgrade"], data_format = "single-value")]
-pub struct RegistryUpgraded {
-    pub new_wasm_hash: BytesN<32>,
+#[contractevent(topics = ["reg", "guardian"], data_format = "vec")]
+pub struct RegistryGuardianUpdated {
+    pub account: Address,
+    pub enabled: bool,
 }
+
+#[contractevent(topics = ["reg", "dly_sched"], data_format = "vec")]
+pub struct RegistryAdminDelayScheduled {
+    pub new_delay: u64,
+    pub effect_after: u64,
+}
+
+#[contractevent(topics = ["reg", "dly_cancel"], data_format = "vec")]
+pub struct RegistryAdminDelayCanceled {}

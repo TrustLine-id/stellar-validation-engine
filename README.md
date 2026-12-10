@@ -75,10 +75,12 @@ Trustline-controlled registry (`TrustlineRegistry` contract):
 
 | Method | Role |
 |--------|------|
-| `set_oracle(oracle, approved)` / `is_oracle` | Oracle publishing allowlist |
+| `add_oracle(oracle)` / `remove_oracle(guardian, oracle)` / `is_oracle` | Oracle publishing allowlist (removal by guardians, at once) |
 | `set_record(key, addr)` / `get_record(key)` | Key → address (keccak256 of UTF-8 key) |
 | `get_all_records()` | Enumerate live records |
 | `remove_record(key)` | Clear a record (key stays indexed; filtered from listing) |
+
+Not upgradeable (see [Registry admin](#registry-admin)).
 
 ### validation-engine
 
@@ -93,7 +95,7 @@ Production facade over `ve-core` (`TrustlineOracleVE` contract) with the Trustli
 - **trustline-oracle-ve** — Production Validation Engine with hardcoded registry and instance `upgrade`
 - **validation-engine** — Injectable-registry engine for tests and generic deploys
 - **sanctions-list** — Owner-controlled sanctions list for testing and development
-- **trustline-registry** — Shared oracle allowlist + key → address records
+- **trustline-registry** — Shared oracle allowlist + key → address records (not upgradeable)
 
 ## Contract interface
 
@@ -176,7 +178,7 @@ that has not applied yet. Events: `["cfg", "dly_sched"]` (`new_delay`, `effect_a
 `["cfg", "dly_cancel"]` when a pending change is dropped or replaced.
 
 `accept_admin_transfer`, `set_auditor` and `upgrade` emit `["cfg", "admin"]`, `["cfg", "auditor"]` and
-`["cfg", "upgrade"]` events (the registry's `upgrade` emits `["reg", "upgrade"]`).
+`["cfg", "upgrade"]` events.
 
 `init` sets the auditor to the admin. A deployment using the manual approval path must call
 `set_auditor` to separate the roles. Setting `trustline_enabled = false` disables enforcement
@@ -206,14 +208,26 @@ admin is the first pauser at `init`; the admin grants and revokes others. Only t
 
 | Function | Signature | Auth |
 |---|---|---|
-| `set_oracle` | `(oracle: Address, approved: bool)` | `admin` |
+| `add_oracle` | `(oracle: Address)` | `admin` |
+| `remove_oracle` | `(guardian: Address, oracle: Address) -> Result<(), Error>` | `guardian`, and `is_guardian(guardian)` |
 | `is_oracle` | `(oracle: Address) -> bool` | none |
+| `guardians` / `is_guardian` | `() -> Vec<Address>` / `(account: Address) -> bool` | none |
+| `grant_guardian` / `revoke_guardian` | `(account: Address)` | `admin` |
 | `set_record` | `(key: String, addr: Address) -> Result<(), Error>` | `admin` |
 | `get_record` | `(key: String) -> Option<Address>` | none |
 | `get_all_records` | `() -> (Vec<String>, Vec<Address>)` | none |
 | `remove_record` | `(key: String) -> Result<(), Error>` | `admin` |
-| `transfer_admin` | `(new_admin: Address)` | `admin` |
-| `upgrade` | `(new_wasm_hash: BytesN<32>)` | `admin` |
+| `begin_admin_transfer` | `(new_admin: Address)` | `admin` |
+| `cancel_admin_transfer` | `() -> Result<(), Error>` | `admin` |
+| `accept_admin_transfer` | `() -> Result<(), Error>` | pending `new_admin`, once `admin_transfer_delay()` (3 days initially) has passed |
+| `change_admin_transfer_delay` / `rollback_admin_transfer_delay` | `(new_delay: u64)` / `()` | `admin`; same rules as the VE |
+| `admin` / `pending_admin` / `admin_transfer_delay` / `pending_admin_transfer_delay` | views | none |
+| `version` | `() -> u32` (2) | none |
+
+Events: `["reg", "oracle"]` (`oracle`, `approved`), `["reg", "guardian"]` (`account`, `enabled`),
+`["reg", "record"]`, `["reg", "rm"]`, `["reg", "adm_start"]`, `["reg", "adm_cancel"]`,
+`["reg", "admin"]`, `["reg", "dly_sched"]`, `["reg", "dly_cancel"]`. Errors: `Unauthorized` (1), `EmptyKey` (2), `NotGuardian` (3),
+`NoPendingAdmin` (4), `AdminTransferNotReady` (5).
 
 ## VE admin (`admin`)
 
@@ -290,6 +304,29 @@ hand it over to the timelock:
 Plan that migration promptly: until it completes, the deployer retains full control over
 upgrades and configuration. Alternatively, pass the timelock as `admin` to the constructor; every
 configuration change then goes through the timelock from the start.
+
+## Registry admin
+
+The registry is shared by every VE of the network: `is_oracle` decides whose proofs they all
+accept. It is **not upgradeable**, and its admin should be a
+standard timelock whose proposer is a multisig, such as OpenZeppelin's timelock controller for
+Soroban.
+
+| Registry operation | Who | Delay |
+|---|---|---|
+| `add_oracle`, `set_record`, `remove_record`, `grant_guardian`, `revoke_guardian`, `begin_admin_transfer`, `cancel_admin_transfer`, `change_admin_transfer_delay`, `rollback_admin_transfer_delay` | the timelock: the proposer multisig schedules, a canceller can veto, anyone executes | the timelock's delay (at least 48 hours) |
+| `accept_admin_transfer` | the timelock, when it receives the admin role | the timelock's delay, after the admin transfer delay |
+| `remove_oracle` | guardians, not through the timelock | at once |
+
+Recommended setup: a multisig account as proposer, a second multisig or the team members'
+accounts as cancellers, no executors (anyone executes a ready operation), no external admin (the
+timelock administers itself), and monitoring of the registry's and the timelock's events.
+
+**Guardians** remove an oracle at once, without delay and without Trustline: it is a defensive,
+emergency-only action, and it cannot grant anything. The admin is the first guardian; grant the
+right to whoever must be able to react at once (and revoke the deployer's once the admin has moved
+to the timelock: it keeps the right after the transfer). Removing an oracle is not retroactive:
+proofs it already published stay valid until they expire.
 
 ## Error codes
 
@@ -379,7 +416,7 @@ cargo test -p trustline-registry --lib
 
 #### Trustline core — `scripts/deploy-testnet.sh`
 
-Deploys `TrustlineRegistry`, authorizes the backend oracle (`set_oracle`), patches
+Deploys `TrustlineRegistry`, authorizes the backend oracle (`add_oracle`), patches
 `VALIDATION_REGISTRY` (commit this), **uploads** (does not deploy) `trustline-oracle-ve`,
 and appends an entry to [`deployments.json`](deployments.json).
 

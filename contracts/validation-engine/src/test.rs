@@ -27,7 +27,7 @@ fn setup() -> (
 
     let registry_id = env.register(TrustlineRegistry, (&admin,));
     let registry = trustline_registry::TrustlineRegistryClient::new(&env, &registry_id);
-    registry.set_oracle(&oracle, &true);
+    registry.add_oracle(&oracle);
 
     let ve_id = env.register(
         ValidationEngine,
