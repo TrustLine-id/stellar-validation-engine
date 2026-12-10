@@ -19,8 +19,8 @@ use trustline_sdk::types::ValidationMode;
 
 use clients::{SanctionsListClient, TrustlineRegistryClient};
 use events::{
-    AdminTransferred, AuditorUpdated, ConfigInit, ConfigUpdated, TxAdded, TxApproval, TxExecuted,
-    TxPending, Upgraded,
+    AdminTransferred, AuditorUpdated, ConfigInit, ConfigUpdated, Paused, PauserUpdated, TxAdded,
+    TxApproval, TxExecuted, TxPending, Unpaused, Upgraded,
 };
 
 pub use clients::ValidationOracleClient;
@@ -63,6 +63,10 @@ pub enum DataKey {
     ManualValiditySecs,
     MaxSkewSecs,
     Tx(BytesN<32>),
+    /// Accounts allowed to `pause` (instance storage, so it lives as long as the engine).
+    Pausers,
+    /// Fail-closed emergency stop.
+    Paused,
 }
 
 #[contracttype]
@@ -86,6 +90,10 @@ pub enum Error {
     NotPending = 7,
     SanctionsKeyUnknown = 8,
     InvalidConfiguration = 9,
+    /// The engine is paused: every check fails and no proof can be published.
+    Paused = 10,
+    /// `unpause` on an engine that is not paused.
+    NotPaused = 11,
 }
 
 pub fn init(
@@ -109,6 +117,9 @@ pub fn init(
     env.storage().instance().set(&DataKey::Admin, &admin);
     env.storage().instance().set(&DataKey::Registry, &registry);
     env.storage().instance().set(&DataKey::Auditor, &admin);
+    env.storage()
+        .instance()
+        .set(&DataKey::Pausers, &Vec::from_array(env, [admin.clone()]));
     env.storage()
         .instance()
         .set(&DataKey::TrustlineOracleEnabled, &true);
@@ -207,6 +218,90 @@ pub fn set_validation_configuration(
     Ok(())
 }
 
+/// Accounts allowed to `pause`. The admin is the first one, as with the auditor.
+pub fn pausers(env: &Env) -> Vec<Address> {
+    env.storage()
+        .instance()
+        .get(&DataKey::Pausers)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+pub fn is_pauser(env: &Env, account: &Address) -> bool {
+    pausers(env).contains(account)
+}
+
+/// Admin: let `account` pause the engine.
+pub fn grant_pauser(env: &Env, account: Address) {
+    let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    admin.require_auth();
+    let mut list = pausers(env);
+    if !list.contains(&account) {
+        list.push_back(account.clone());
+        env.storage().instance().set(&DataKey::Pausers, &list);
+    }
+    bump_instance(env);
+    PauserUpdated {
+        account,
+        enabled: true,
+    }
+    .publish(env);
+}
+
+/// Admin: take the pause right back from `account`.
+pub fn revoke_pauser(env: &Env, account: Address) {
+    let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    admin.require_auth();
+    let mut list = pausers(env);
+    if let Some(i) = list.first_index_of(&account) {
+        list.remove(i);
+        env.storage().instance().set(&DataKey::Pausers, &list);
+    }
+    bump_instance(env);
+    PauserUpdated {
+        account,
+        enabled: false,
+    }
+    .publish(env);
+}
+
+pub fn paused(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::Paused)
+        .unwrap_or(false)
+}
+
+/// Pauser: fail-closed emergency stop. While paused, `require_trustline*` fails with `Paused`,
+/// `check_*` return false, `get_tx_state` returns `Rejected` and `add_tx` is refused, whatever the
+/// validation configuration. Kept apart from the admin so that it acts at once even when the admin
+/// is a timelock; only the admin can resume.
+pub fn pause(env: &Env, pauser: Address) -> Result<(), Error> {
+    pauser.require_auth();
+    if !is_pauser(env, &pauser) {
+        return Err(Error::Unauthorized);
+    }
+    if paused(env) {
+        return Err(Error::Paused);
+    }
+    env.storage().instance().set(&DataKey::Paused, &true);
+    bump_instance(env);
+    Paused { pauser }.publish(env);
+    Ok(())
+}
+
+/// Admin: lift the emergency stop.
+pub fn unpause(env: &Env) -> Result<(), Error> {
+    let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    admin.require_auth();
+    if !paused(env) {
+        return Err(Error::NotPaused);
+    }
+    env.storage().instance().set(&DataKey::Paused, &false);
+    bump_instance(env);
+    Unpaused { admin }.publish(env);
+    Ok(())
+}
+
 pub fn upgrade(env: &Env, new_wasm_hash: BytesN<32>) {
     let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
     admin.require_auth();
@@ -218,7 +313,7 @@ pub fn upgrade(env: &Env, new_wasm_hash: BytesN<32>) {
 }
 
 pub fn version(_env: &Env) -> u32 {
-    2
+    3
 }
 
 pub fn compute_intent_id(
@@ -243,6 +338,9 @@ pub fn add_tx(
     timestamp: u64,
     approval_required: bool,
 ) -> Result<(), Error> {
+    if paused(env) {
+        return Err(Error::Paused);
+    }
     oracle.require_auth();
 
     let registry_addr: Address = env.storage().instance().get(&DataKey::Registry).unwrap();
@@ -466,6 +564,9 @@ fn validate_and_consume(
     id: &BytesN<32>,
     addresses: &Vec<Address>,
 ) -> Result<(), Error> {
+    if paused(env) {
+        return Err(Error::Paused);
+    }
     if check_sanctions(env, sender, addresses) == TxState::Rejected {
         return Err(Error::Sanctioned);
     }
@@ -503,6 +604,9 @@ fn get_tx_state_inner(
     id: &BytesN<32>,
     addresses: &Vec<Address>,
 ) -> TxState {
+    if paused(env) {
+        return TxState::Rejected;
+    }
     let sanctions = check_sanctions(env, sender, addresses);
     if sanctions != TxState::Approved {
         return sanctions;

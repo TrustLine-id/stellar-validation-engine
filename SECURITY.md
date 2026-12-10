@@ -35,8 +35,9 @@ specific intent, and lets exactly one call spend it.
 
 | Role | Held by | Can do | Authorization |
 |---|---|---|---|
-| **VE admin** | Deployer key | `transfer_admin`, `set_auditor`, `set_validation_configuration`, `upgrade` | `admin.require_auth()` |
+| **VE admin** | Deployer key | `transfer_admin`, `set_auditor`, `set_validation_configuration`, `upgrade`, `grant_pauser` / `revoke_pauser`, `unpause` | `admin.require_auth()` |
 | **Auditor** | Defaults to the admin at `init` | `approve_or_reject_tx` on Pending proofs | `auditor.require_auth()` |
+| **Pauser** | The admin at `init`; others granted by the admin | `pause` (fail-closed emergency stop) | `pauser.require_auth()` **and** `is_pauser(pauser)` |
 | **Oracle** | Trustline backend publisher key | `add_tx` (publish proofs) | `oracle.require_auth()` **and** `registry.is_oracle(oracle)` |
 | **Registry admin** | Deployer key | `set_oracle` (grant or revoke oracle rights), `set_record`, `remove_record`, `transfer_admin`, `upgrade` | `admin.require_auth()` |
 | **Protocol contract** | The integrator's contract | Consume its own proofs via `require_trustline*` | `protocol.require_auth()` |
@@ -73,6 +74,7 @@ scope for this demonstration.
 | VE admin | Disable enforcement entirely via `set_validation_configuration(trustline_enabled = false)`, replace the auditor, upgrade the WASM. This is the highest-value key. |
 | Registry admin | Authorize an arbitrary oracle, which is equivalent to publisher compromise, and take over records. |
 | Auditor | Approve or reject Pending proofs. No effect on the auto-approved path. |
+| Pauser | Stop the engine until the admin resumes it: every protected call fails. Denial of service only; it cannot let anything through. The admin revokes it with `revoke_pauser`. |
 
 ---
 
@@ -125,10 +127,9 @@ compromised or misbehaving privileged key, or affect only the manual approval pa
 
 2. **Disabling the oracle is fail open, not fail closed.**
    `set_validation_configuration(trustline_enabled = false)` makes `consume_validation`
-   return success with no proof read and `check_*` report `Approved` for everything. There
-   is no deny-all or pause mode. During an incident the only configuration lever available
-   to the admin weakens enforcement rather than strengthening it. A distinct fail-closed
-   `pause()` is considered.
+   return success with no proof read and `check_*` report `Approved` for everything. It is
+   not an incident lever: use `pause`, which fails closed and is held by dedicated pausers
+   that act without the admin (see the README, *Emergency stop*).
 
 3. **Oracle revocation is not retroactive.** `set_oracle(oracle, false)` stops new
    publications, but proofs already published by that oracle remain valid and spendable

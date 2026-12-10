@@ -475,3 +475,124 @@ fn constructor_rejects_unusable_validity_settings() {
     // Boundaries are accepted.
     env.register(ValidationEngine, (&admin, &registry, max, max, max));
 }
+
+#[test]
+fn pauser_stops_every_check_and_only_the_admin_resumes() {
+    let (env, admin, oracle, protocol, client) = setup();
+    let pauser = Address::generate(&env);
+    let sender = Address::generate(&env);
+    let value: i128 = 5;
+    let data = Bytes::from_slice(&env, b"pay");
+    let id = intent_id(&env, ValidationMode::Dapp, &sender, &protocol, value, &data);
+    let policy = BytesN::from_array(&env, &[3u8; 32]);
+    let ts = env.ledger().timestamp();
+    client.add_tx(&oracle, &id, &policy, &ts, &false);
+
+    // The admin is the first pauser, as with the auditor.
+    assert_eq!(client.pausers(), Vec::from_array(&env, [admin.clone()]));
+    client.grant_pauser(&pauser);
+    assert_eq!(last_event_topics(&env, &client.address), topics(&env, "cfg", "pauser"));
+    assert!(client.is_pauser(&pauser));
+
+    client.pause(&pauser);
+    assert_eq!(last_event_topics(&env, &client.address), topics(&env, "cfg", "pause"));
+    assert!(client.paused());
+
+    // Fail closed: the approved proof can neither be read as approved nor be spent.
+    let none = Vec::new(&env);
+    assert_eq!(client.get_tx_state(&sender, &id, &none), TxState::Rejected);
+    assert!(!client.check_trustline_status(&protocol, &sender, &value, &data));
+    assert_eq!(
+        client.try_require_trustline(&protocol, &sender, &value, &data),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(client.try_pause(&pauser), Err(Ok(Error::Paused)));
+
+    // Resuming needs the admin's signature, not the pauser's.
+    let contract_id = client.address.clone();
+    let unpause = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "unpause",
+        args: ().into_val(&env),
+        sub_invokes: &[],
+    };
+    assert!(client
+        .mock_auths(&[MockAuth { address: &pauser, invoke: &unpause }])
+        .try_unpause()
+        .is_err());
+    client
+        .mock_auths(&[MockAuth { address: &admin, invoke: &unpause }])
+        .unpause();
+    assert_eq!(last_event_topics(&env, &client.address), topics(&env, "cfg", "unpause"));
+    assert!(!client.paused());
+
+    env.mock_all_auths();
+    assert_eq!(client.try_unpause(), Err(Ok(Error::NotPaused)));
+    client.require_trustline(&protocol, &sender, &value, &data);
+}
+
+#[test]
+fn only_a_pauser_can_pause() {
+    let (env, _admin, _oracle, _protocol, client) = setup();
+    let pauser = Address::generate(&env);
+    let other = Address::generate(&env);
+
+    assert_eq!(client.try_pause(&other), Err(Ok(Error::Unauthorized)));
+
+    client.grant_pauser(&pauser);
+    client.revoke_pauser(&pauser);
+    assert!(!client.is_pauser(&pauser));
+    assert_eq!(client.try_pause(&pauser), Err(Ok(Error::Unauthorized)));
+    assert!(!client.paused());
+}
+
+#[test]
+fn pause_needs_the_pauser_signature() {
+    let (env, admin, _oracle, _protocol, client) = setup();
+    env.set_auths(&[]);
+    assert!(client.try_pause(&admin).is_err());
+    assert!(!client.paused());
+}
+
+#[test]
+fn pause_refuses_new_proofs() {
+    let (env, admin, oracle, protocol, client) = setup();
+    client.pause(&admin);
+
+    let sender = Address::generate(&env);
+    let data = Bytes::from_slice(&env, b"pay");
+    let id = intent_id(&env, ValidationMode::Dapp, &sender, &protocol, 0, &data);
+    let policy = BytesN::from_array(&env, &[4u8; 32]);
+    let ts = env.ledger().timestamp();
+    assert_eq!(
+        client.try_add_tx(&oracle, &id, &policy, &ts, &false),
+        Err(Ok(Error::Paused))
+    );
+}
+
+#[test]
+fn pause_fails_closed_even_with_the_oracle_disabled() {
+    let (env, admin, _oracle, protocol, client) = setup();
+    client.set_validation_configuration(&false, &false, &None);
+    let sender = Address::generate(&env);
+    let data = Bytes::from_slice(&env, b"pay");
+
+    client.require_trustline(&protocol, &sender, &0, &data);
+
+    client.pause(&admin);
+    assert!(!client.check_trustline_status(&protocol, &sender, &0, &data));
+    assert_eq!(
+        client.try_require_trustline(&protocol, &sender, &0, &data),
+        Err(Ok(Error::Paused))
+    );
+}
+
+#[test]
+fn upgrade_keeps_the_pause() {
+    let (env, admin, _oracle, _protocol, client) = setup();
+    client.pause(&admin);
+    let wasm_hash = upload_validation_engine_wasm(&env);
+    client.upgrade(&wasm_hash);
+    assert!(client.paused());
+    assert_eq!(client.pausers(), Vec::from_array(&env, [admin]));
+}

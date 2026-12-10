@@ -51,6 +51,22 @@ pub struct AuditorUpdated {
     pub new_auditor: Address,
 }
 
+#[contractevent(topics = ["cfg", "pauser"], data_format = "vec")]
+pub struct PauserUpdated {
+    pub account: Address,
+    pub enabled: bool,
+}
+
+#[contractevent(topics = ["cfg", "pause"], data_format = "single-value")]
+pub struct Paused {
+    pub pauser: Address,
+}
+
+#[contractevent(topics = ["cfg", "unpause"], data_format = "single-value")]
+pub struct Unpaused {
+    pub admin: Address,
+}
+
 #[contractevent(topics = ["cfg", "upgrade"], data_format = "single-value")]
 pub struct Upgraded {
     pub new_wasm_hash: BytesN<32>,

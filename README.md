@@ -49,6 +49,7 @@ Shared library implementing the oracle-based validation logic used by both engin
 - Oracle pre-validation (`add_tx`) and one-shot consumption (`require_trustline*`)
 - Sanctions screening via a registry-resolved list contract
 - Admin / auditor configuration
+- Fail-closed emergency stop (`pause`) held by dedicated pausers (see [Emergency stop](#emergency-stop))
 - Intent id hashing (via `trustline-sdk`)
 
 Also exports `ValidationOracleClient` — the oracle / backend / admin CPI surface
@@ -146,13 +147,38 @@ means only the protected contract can spend proofs addressed to it.
 | `set_auditor` | `(new_auditor: Address)` | `admin` |
 | `set_validation_configuration` | `(trustline_enabled: bool, sanctions_enabled: bool, sanctions_key: Option<String>) -> Result<(), Error>` | `admin` |
 | `upgrade` | `(new_wasm_hash: BytesN<32>)` | `admin` |
+| `paused` | `() -> bool` | none |
+| `pausers` / `is_pauser` | `() -> Vec<Address>` / `(account: Address) -> bool` | none |
+| `grant_pauser` / `revoke_pauser` | `(account: Address)` | `admin` |
+| `pause` | `(pauser: Address) -> Result<(), Error>` | `pauser`, and must be a pauser |
+| `unpause` | `() -> Result<(), Error>` | `admin` |
 
 `transfer_admin`, `set_auditor` and `upgrade` emit `["cfg", "admin"]`, `["cfg", "auditor"]` and
 `["cfg", "upgrade"]` events (the registry's `upgrade` emits `["reg", "upgrade"]`).
 
 `init` sets the auditor to the admin. A deployment using the manual approval path must call
 `set_auditor` to separate the roles. Setting `trustline_enabled = false` disables enforcement
-entirely: see [SECURITY.md](SECURITY.md) for why that is fail open.
+entirely: see [SECURITY.md](SECURITY.md) for why that is fail open. The incident lever is `pause`.
+
+### Emergency stop
+
+`pause(pauser)` stops the engine on-chain, at once and without going through the admin (or its
+timelock). It fails **closed**, whatever the validation configuration, even with the Trustline
+oracle disabled:
+
+| While paused | Effect |
+|---|---|
+| `require_trustline*` | Fails with `Paused` (10): every protected call fails |
+| `check_*` | Return `false` |
+| `get_tx_state` | Returns `Rejected` |
+| `add_tx` | Fails with `Paused`: no proof can be published |
+| `approve_or_reject_tx`, admin functions | Unchanged (an approved proof still cannot be spent until the engine resumes) |
+
+Pausers are a dedicated role, distinct from the admin. The
+admin is the first pauser at `init`; the admin grants and revokes others. Only the admin can
+`unpause`, so that resuming goes through the admin's timelock when there is one. Events:
+`["cfg", "pauser"]` (`account`, `enabled`), `["cfg", "pause"]` (`pauser`), `["cfg", "unpause"]`
+(`admin`). The pause survives `upgrade`.
 
 ### trustline-registry
 
@@ -184,6 +210,8 @@ invoked the engine, so a firewall or a protected contract will trap with the eng
 | 7 | `NotPending` | `approve_or_reject_tx` was called on an intent that is absent or not in the `Pending` state. |
 | 8 | `SanctionsKeyUnknown` | `set_validation_configuration` enabled sanctions but the registry key was missing or unresolvable. |
 | 9 | `InvalidConfiguration` | Constructor only: `auto_validity_secs` or `manual_validity_secs` is 0 or above 30 days (`MAX_VALIDITY_SECS`), or `max_skew_secs` exceeds `auto_validity_secs`. |
+| 10 | `Paused` | The engine is paused (see [Emergency stop](#emergency-stop)): every `require_trustline*` and `add_tx` fails until the admin calls `unpause`. Also returned by `pause` when already paused. |
+| 11 | `NotPaused` | `unpause` was called on an engine that is not paused. |
 
 `TxState` values returned by `get_tx_state`: `Approved`, `Rejected`, `Expired`, `Pending`,
 `Unknown`. `Unknown` means no entry exists, which is also what an archived or already

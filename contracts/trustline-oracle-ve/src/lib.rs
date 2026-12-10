@@ -77,6 +77,36 @@ impl TrustlineOracleVE {
         )
     }
 
+    pub fn pausers(env: Env) -> Vec<Address> {
+        ve_core::pausers(&env)
+    }
+
+    pub fn is_pauser(env: Env, account: Address) -> bool {
+        ve_core::is_pauser(&env, &account)
+    }
+
+    pub fn grant_pauser(env: Env, account: Address) {
+        ve_core::grant_pauser(&env, account)
+    }
+
+    pub fn revoke_pauser(env: Env, account: Address) {
+        ve_core::revoke_pauser(&env, account)
+    }
+
+    pub fn paused(env: Env) -> bool {
+        ve_core::paused(&env)
+    }
+
+    /// Fail-closed emergency stop, by a pauser (see `ve_core::pause`).
+    pub fn pause(env: Env, pauser: Address) -> Result<(), Error> {
+        ve_core::pause(&env, pauser)
+    }
+
+    /// Lift the emergency stop (admin only).
+    pub fn unpause(env: Env) -> Result<(), Error> {
+        ve_core::unpause(&env)
+    }
+
     pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) {
         ve_core::upgrade(&env, new_wasm_hash)
     }
