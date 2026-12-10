@@ -66,12 +66,19 @@ and auditor will be separated onto distinct keys, and admin moved behind a multi
 of this is in place on the testnet stack, and the specific custody arrangement is out of
 scope for this demonstration.
 
+**VE instances in production.** The admin of each VE instance should be a Trustline-protected
+timelock (stellar-sdk's `trustlined-timelock`, built on OpenZeppelin's timelock for Soroban):
+proposers need a Trustline proof to schedule an operation, a multisig can cancel it during its
+delay, and the pausers and the auditor are kept outside the timelock so that they can act at once. The README
+(*VE admin*) describes the setup and how to hand an engine over to the timelock after
+onboarding.
+
 **What a compromised key can do:**
 
 | Compromised | Blast radius |
 |---|---|
 | Oracle / publisher | Publish arbitrary proofs, so any intent passes policy. Cannot alter engine configuration. Cannot forge a proof for an intent it does not construct correctly. |
-| VE admin | Disable enforcement entirely via `set_validation_configuration(trustline_enabled = false)`, replace the auditor, upgrade the WASM. This is the highest-value key. |
+| VE admin | Disable enforcement entirely via `set_validation_configuration(trustline_enabled = false)`, replace the auditor, upgrade the WASM. This is the highest-value key, hence the recommended Trustline-protected timelock with a multisig as canceller (README, *VE admin*): its actions then need a Trustline proof to be scheduled and are public for the timelock delay before they apply. |
 | Registry admin | Authorize an arbitrary oracle, which is equivalent to publisher compromise, and take over records. |
 | Auditor | Approve or reject Pending proofs. No effect on the auto-approved path. |
 | Pauser | Stop the engine until the admin resumes it: every protected call fails. Denial of service only; it cannot let anything through. The admin revokes it with `revoke_pauser`. |

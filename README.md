@@ -10,7 +10,8 @@ The Trustline Validation Engine is a set of Soroban smart contracts for building
 
 Trust model, key custody, replay protection and known limitations are documented in
 [SECURITY.md](SECURITY.md). Report vulnerabilities privately to security@trustline.id.
-These contracts have not been externally audited yet.
+These contracts have not been externally audited yet. For production, the engine's `admin`
+should be a Trustline-protected timelock: see [VE admin](#ve-admin-admin).
 
 ## Features
 
@@ -213,6 +214,82 @@ admin is the first pauser at `init`; the admin grants and revokes others. Only t
 | `remove_record` | `(key: String) -> Result<(), Error>` | `admin` |
 | `transfer_admin` | `(new_admin: Address)` | `admin` |
 | `upgrade` | `(new_wasm_hash: BytesN<32>)` | `admin` |
+
+## VE admin (`admin`)
+
+The `admin` passed to the constructor controls the engine's sensitive operations:
+
+- WASM upgrades (`upgrade`)
+- Validation configuration (`set_validation_configuration`, including `trustline_enabled = false`,
+  which disables enforcement)
+- Roles (`set_auditor`, `grant_pauser` / `revoke_pauser`), resuming after a pause (`unpause`)
+- Admin transfers (`begin_admin_transfer` / `cancel_admin_transfer`)
+
+It is **strongly recommended** that the admin ultimately not be a single key. Instead, hold it
+behind:
+
+1. A **multisig**, so admin actions require several signers: a Stellar account with several
+   signers and a threshold, or a smart account.
+2. A **timelock**, so scheduled actions are subject to a public delay before execution.
+   The recommended choice is the
+   [`trustlined-timelock`](https://github.com/TrustLine-id/stellar-sdk#trustline-protected-timelock)
+   contract of stellar-sdk:
+   OpenZeppelin's timelock controller for Soroban (the `timelock` module of
+   [`stellar-governance`](https://crates.io/crates/stellar-governance)) whose proposals need a
+   Trustline proof, with a delay and a Trustline requirement per operation (proposers `schedule`,
+   executors `execute` once the delay has passed, cancellers `cancel`).
+
+The engine's admin functions do not call Trustline themselves: the timelock checks the
+**proposer** with Trustline when an operation is scheduled, and the proof covers the whole
+operation (target, function, args, delay).
+
+A typical production setup is: team members' accounts as proposers (each authenticates with
+Trustline) and a multisig as canceller, which can veto any operation during its delay →
+`trustlined-timelock` as the VE instance's `admin` → validation engine. This combines Trustline
+checks and multi-party oversight with a timelocked execution window, on top of the engine's
+built-in admin transfer delay (3 days initially). The engine needs no change for it: the timelock calls the
+engine itself when it executes an operation, which satisfies `admin.require_auth()`.
+
+Recommended per-operation configuration of the timelock for the engine:
+
+| Engine operation | Delay | Trustline proof to schedule |
+|---|---|---|
+| `upgrade`, `set_validation_configuration`, `set_auditor`, `begin_admin_transfer`, `change_admin_transfer_delay` | long (the timelock's default) | yes |
+| `grant_pauser`, `revoke_pauser`, `rollback_admin_transfer_delay` | default | yes |
+| `accept_admin_transfer` | default | **no**: it only completes a transfer the current admin started |
+| `unpause` | short | **no**: while the engine is paused it rejects every proof, so resuming must not need one |
+| `pause` | not through the timelock | no (pausers only) |
+
+Operations on the timelock itself (its roles, delays and configuration) always need a Trustline
+proof and at least its default delay.
+
+On Soroban:
+
+- The timelock counts its delays in **ledgers**, not seconds (about 5 seconds per
+  ledger: 48 hours is about 34,560 ledgers).
+- Deploy it without an external admin (`admin = None`, the timelock then administers itself), or
+  renounce the external admin once its roles are set.
+- Like any contract, its instance and its scheduled operations must be kept alive (see
+  [Storage and rent](SECURITY.md#storage-and-rent)).
+
+The pausers and the auditor must **not** sit behind the timelock: both have to act at once. Give
+the pause right (`grant_pauser`) to a guardian (a multisig with a low threshold, or a monitoring
+service), and the auditor role (`set_auditor`) to whoever reviews pending proofs.
+
+**Onboarding:** to simplify Trustline integration, the multisig and the timelock do **not** need
+to be in place at deployment. Deploy the engine with the deployer as `admin`, configure it, then
+hand it over to the timelock:
+
+1. The deployer calls `begin_admin_transfer(<timelock>)`.
+2. A proposer schedules, on the timelock, the call `accept_admin_transfer()` on the engine
+   (`schedule(<engine>, "accept_admin_transfer", [], …)`, no Trustline proof needed). Schedule it while the admin transfer delay runs, so
+   that both delays elapse together.
+3. Once both delays have passed, an executor calls `execute(...)` on the timelock. Check that
+   `admin()` returns the timelock and `pending_admin()` returns nothing.
+
+Plan that migration promptly: until it completes, the deployer retains full control over
+upgrades and configuration. Alternatively, pass the timelock as `admin` to the constructor; every
+configuration change then goes through the timelock from the start.
 
 ## Error codes
 
