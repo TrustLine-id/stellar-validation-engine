@@ -11,7 +11,7 @@ use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, Env, String, V
 use trustline_sdk::types::ValidationMode;
 use ve_core::Error;
 
-pub use ve_core::{TxMetadata, TxState, ValidationOracleClient};
+pub use ve_core::{PendingAdmin, PendingAdminDelay, TxMetadata, TxState, ValidationOracleClient};
 
 #[contract]
 pub struct ValidationEngine;
@@ -52,8 +52,40 @@ impl ValidationEngine {
         ve_core::sanctions_oracle_enabled(&env)
     }
 
-    pub fn transfer_admin(env: Env, new_admin: Address) {
-        ve_core::transfer_admin(&env, new_admin)
+    pub fn admin_transfer_delay(env: Env) -> u64 {
+        ve_core::admin_transfer_delay(&env)
+    }
+
+    pub fn pending_admin(env: Env) -> Option<PendingAdmin> {
+        ve_core::pending_admin(&env)
+    }
+
+    pub fn pending_admin_transfer_delay(env: Env) -> Option<PendingAdminDelay> {
+        ve_core::pending_admin_transfer_delay(&env)
+    }
+
+    /// Schedule a new admin transfer delay (increase: after `min(new, 5 days)`; decrease: after
+    /// `current - new`).
+    pub fn change_admin_transfer_delay(env: Env, new_delay: u64) {
+        ve_core::change_admin_transfer_delay(&env, new_delay)
+    }
+
+    pub fn rollback_admin_transfer_delay(env: Env) {
+        ve_core::rollback_admin_transfer_delay(&env)
+    }
+
+    /// Start handing the engine over; `new_admin` accepts after `admin_transfer_delay()` (3 days initially).
+    pub fn begin_admin_transfer(env: Env, new_admin: Address) {
+        ve_core::begin_admin_transfer(&env, new_admin)
+    }
+
+    pub fn cancel_admin_transfer(env: Env) -> Result<(), Error> {
+        ve_core::cancel_admin_transfer(&env)
+    }
+
+    /// Signed by the new admin, once the delay has passed.
+    pub fn accept_admin_transfer(env: Env) -> Result<(), Error> {
+        ve_core::accept_admin_transfer(&env)
     }
 
     pub fn set_auditor(env: Env, new_auditor: Address) {

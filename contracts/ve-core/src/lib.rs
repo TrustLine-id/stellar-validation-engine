@@ -19,7 +19,7 @@ use trustline_sdk::types::ValidationMode;
 
 use clients::{SanctionsListClient, TrustlineRegistryClient};
 use events::{
-    AdminTransferred, AuditorUpdated, ConfigInit, ConfigUpdated, Paused, PauserUpdated, TxAdded,
+    AdminDelayChangeCanceled, AdminDelayChangeScheduled, AdminTransferCanceled, AdminTransferStarted, AdminTransferred, AuditorUpdated, ConfigInit, ConfigUpdated, Paused, PauserUpdated, TxAdded,
     TxApproval, TxExecuted, TxPending, Unpaused, Upgraded,
 };
 
@@ -49,6 +49,22 @@ const WEEK_OF_LEDGERS: u32 = 120_960;
 /// storage TTL derived from them (`validity / 5` ledgers) well under the network maximum.
 pub const MAX_VALIDITY_SECS: u64 = 30 * 86_400;
 
+/// Initial wait between `begin_admin_transfer` and `accept_admin_transfer`: 3 days. The admin changes it
+/// with `change_admin_transfer_delay`.
+pub const ADMIN_TRANSFER_DELAY_SECS: u64 = 3 * 86_400;
+
+/// Longest wait before an increase of the admin transfer delay takes effect: 5 days.
+pub const ADMIN_DELAY_INCREASE_WAIT_SECS: u64 = 5 * 86_400;
+
+/// A change of the admin transfer delay scheduled by `change_admin_transfer_delay`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingAdminDelay {
+    pub new_delay: u64,
+    /// Ledger timestamp from which `new_delay` applies.
+    pub effect_after: u64,
+}
+
 #[contracttype]
 #[derive(Clone)]
 pub enum DataKey {
@@ -67,6 +83,21 @@ pub enum DataKey {
     Pausers,
     /// Fail-closed emergency stop.
     Paused,
+    /// Admin transfer started by `begin_admin_transfer`, waiting for `accept_admin_transfer`.
+    PendingAdmin,
+    /// Admin transfer delay, when changed from `ADMIN_TRANSFER_DELAY_SECS`.
+    AdminTransferDelay,
+    /// Change of the admin transfer delay scheduled by `change_admin_transfer_delay`.
+    PendingAdminDelay,
+}
+
+/// An admin transfer waiting for the new admin to accept it.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingAdmin {
+    pub new_admin: Address,
+    /// Ledger timestamp from which `accept_admin_transfer` succeeds.
+    pub accept_after: u64,
 }
 
 #[contracttype]
@@ -94,6 +125,10 @@ pub enum Error {
     Paused = 10,
     /// `unpause` on an engine that is not paused.
     NotPaused = 11,
+    /// No admin transfer is pending.
+    NoPendingAdmin = 12,
+    /// The admin transfer delay has not elapsed yet.
+    AdminTransferNotReady = 13,
 }
 
 pub fn init(
@@ -153,16 +188,132 @@ pub fn registry(env: &Env) -> Address {
     env.storage().instance().get(&DataKey::Registry).unwrap()
 }
 
-pub fn transfer_admin(env: &Env, new_admin: Address) {
+/// Current wait between `begin_admin_transfer` and `accept_admin_transfer`, including a scheduled change
+/// whose effect time has passed.
+pub fn admin_transfer_delay(env: &Env) -> u64 {
+    match pending_delay_raw(env) {
+        Some(p) if env.ledger().timestamp() >= p.effect_after => p.new_delay,
+        _ => env
+            .storage()
+            .instance()
+            .get(&DataKey::AdminTransferDelay)
+            .unwrap_or(ADMIN_TRANSFER_DELAY_SECS),
+    }
+}
+
+/// Scheduled change of the admin transfer delay that has not taken effect yet.
+pub fn pending_admin_transfer_delay(env: &Env) -> Option<PendingAdminDelay> {
+    pending_delay_raw(env).filter(|p| env.ledger().timestamp() < p.effect_after)
+}
+
+/// Admin: schedule a new admin transfer delay. An increase takes
+/// effect after `min(new_delay, ADMIN_DELAY_INCREASE_WAIT_SECS)`, a decrease after the difference between
+/// the current and the new delay, so a delay can never be shortened faster than it runs. Replaces a change
+/// that has not taken effect yet.
+pub fn change_admin_transfer_delay(env: &Env, new_delay: u64) {
+    require_admin_auth(env);
+    let current = admin_transfer_delay(env);
+    let wait = if new_delay > current {
+        new_delay.min(ADMIN_DELAY_INCREASE_WAIT_SECS)
+    } else {
+        current - new_delay
+    };
+    let effect_after = env.ledger().timestamp().saturating_add(wait);
+    set_pending_delay(env, Some(PendingAdminDelay { new_delay, effect_after }));
+    AdminDelayChangeScheduled { new_delay, effect_after }.publish(env);
+}
+
+/// Admin: drop a scheduled change of the admin transfer delay that has not taken effect yet.
+pub fn rollback_admin_transfer_delay(env: &Env) {
+    require_admin_auth(env);
+    set_pending_delay(env, None);
+}
+
+fn pending_delay_raw(env: &Env) -> Option<PendingAdminDelay> {
+    env.storage().instance().get(&DataKey::PendingAdminDelay)
+}
+
+/// Stores `pending`, first making a change whose effect time has passed the current delay (and reporting
+/// the cancellation of one that has not).
+fn set_pending_delay(env: &Env, pending: Option<PendingAdminDelay>) {
+    if let Some(old) = pending_delay_raw(env) {
+        if env.ledger().timestamp() >= old.effect_after {
+            env.storage()
+                .instance()
+                .set(&DataKey::AdminTransferDelay, &old.new_delay);
+        } else {
+            AdminDelayChangeCanceled {}.publish(env);
+        }
+    }
+    match pending {
+        Some(p) => env.storage().instance().set(&DataKey::PendingAdminDelay, &p),
+        None => env.storage().instance().remove(&DataKey::PendingAdminDelay),
+    }
+    bump_instance(env);
+}
+
+pub fn pending_admin(env: &Env) -> Option<PendingAdmin> {
+    env.storage().instance().get(&DataKey::PendingAdmin)
+}
+
+/// Admin: start handing the engine over to `new_admin`, who can accept once the admin transfer delay
+/// (`admin_transfer_delay`) has passed. Replaces any transfer already pending.
+pub fn begin_admin_transfer(env: &Env, new_admin: Address) {
     let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
     admin.require_auth();
-    env.storage().instance().set(&DataKey::Admin, &new_admin);
+    let accept_after = env
+        .ledger()
+        .timestamp()
+        .saturating_add(admin_transfer_delay(env));
+    env.storage().instance().set(
+        &DataKey::PendingAdmin,
+        &PendingAdmin {
+            new_admin: new_admin.clone(),
+            accept_after,
+        },
+    );
     bump_instance(env);
-    AdminTransferred {
-        old_admin: admin,
+    AdminTransferStarted {
         new_admin,
+        accept_after,
     }
     .publish(env);
+}
+
+/// Admin: drop the pending transfer.
+pub fn cancel_admin_transfer(env: &Env) -> Result<(), Error> {
+    let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    admin.require_auth();
+    let pending = pending_admin(env).ok_or(Error::NoPendingAdmin)?;
+    env.storage().instance().remove(&DataKey::PendingAdmin);
+    bump_instance(env);
+    AdminTransferCanceled {
+        new_admin: pending.new_admin,
+    }
+    .publish(env);
+    Ok(())
+}
+
+/// New admin: complete the pending transfer, once the delay has passed. The new admin signs,
+/// so an address nobody controls can never become admin.
+pub fn accept_admin_transfer(env: &Env) -> Result<(), Error> {
+    let pending = pending_admin(env).ok_or(Error::NoPendingAdmin)?;
+    if env.ledger().timestamp() < pending.accept_after {
+        return Err(Error::AdminTransferNotReady);
+    }
+    pending.new_admin.require_auth();
+    let old_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    env.storage()
+        .instance()
+        .set(&DataKey::Admin, &pending.new_admin);
+    env.storage().instance().remove(&DataKey::PendingAdmin);
+    bump_instance(env);
+    AdminTransferred {
+        old_admin,
+        new_admin: pending.new_admin,
+    }
+    .publish(env);
+    Ok(())
 }
 
 pub fn set_auditor(env: &Env, new_auditor: Address) {
@@ -680,4 +831,9 @@ fn bump_instance(env: &Env) {
     env.storage()
         .instance()
         .extend_ttl(max.saturating_sub(WEEK_OF_LEDGERS), max);
+}
+
+fn require_admin_auth(env: &Env) {
+    let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    admin.require_auth();
 }

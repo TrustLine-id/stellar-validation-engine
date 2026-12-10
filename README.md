@@ -143,7 +143,14 @@ means only the protected contract can spend proofs addressed to it.
 | `version` | `() -> u32` | none |
 | `trustline_oracle_enabled` | `() -> bool` | none |
 | `sanctions_oracle_enabled` | `() -> bool` | none |
-| `transfer_admin` | `(new_admin: Address)` | `admin` |
+| `admin_transfer_delay` | `() -> u64` | none (in seconds; 3 days initially) |
+| `pending_admin_transfer_delay` | `() -> Option<PendingAdminDelay>` | none (`new_delay`, `effect_after`) |
+| `change_admin_transfer_delay` | `(new_delay: u64)` | `admin` |
+| `rollback_admin_transfer_delay` | `()` | `admin` |
+| `pending_admin` | `() -> Option<PendingAdmin>` | none (`new_admin`, `accept_after`) |
+| `begin_admin_transfer` | `(new_admin: Address)` | `admin` |
+| `cancel_admin_transfer` | `() -> Result<(), Error>` | `admin` |
+| `accept_admin_transfer` | `() -> Result<(), Error>` | `new_admin`, after `accept_after` |
 | `set_auditor` | `(new_auditor: Address)` | `admin` |
 | `set_validation_configuration` | `(trustline_enabled: bool, sanctions_enabled: bool, sanctions_key: Option<String>) -> Result<(), Error>` | `admin` |
 | `upgrade` | `(new_wasm_hash: BytesN<32>)` | `admin` |
@@ -153,7 +160,21 @@ means only the protected contract can spend proofs addressed to it.
 | `pause` | `(pauser: Address) -> Result<(), Error>` | `pauser`, and must be a pauser |
 | `unpause` | `() -> Result<(), Error>` | `admin` |
 
-`transfer_admin`, `set_auditor` and `upgrade` emit `["cfg", "admin"]`, `["cfg", "auditor"]` and
+The admin changes in two steps: the admin calls `begin_admin_transfer(new_admin)`, then `new_admin` signs `accept_admin_transfer`
+once `admin_transfer_delay` (3 days initially) has passed. Until then the current admin keeps every
+right and can `cancel_admin_transfer`; a new `begin_admin_transfer` replaces the pending one and
+restarts the delay. A wrong address can therefore never take over, and a transfer is public for
+the whole delay before it happens. `begin_admin_transfer` and `cancel_admin_transfer` emit
+`["cfg", "adm_start"]` (`new_admin`, `accept_after`) and `["cfg", "adm_cancel"]`.
+
+The admin changes the delay: `change_admin_transfer_delay`
+schedules the new delay, which applies after `min(new_delay, 5 days)` for an increase and after
+`current - new_delay` for a decrease, so a delay can never be shortened faster than it runs. A
+transfer already begun keeps its `accept_after`. `rollback_admin_transfer_delay` drops a change
+that has not applied yet. Events: `["cfg", "dly_sched"]` (`new_delay`, `effect_after`) and
+`["cfg", "dly_cancel"]` when a pending change is dropped or replaced.
+
+`accept_admin_transfer`, `set_auditor` and `upgrade` emit `["cfg", "admin"]`, `["cfg", "auditor"]` and
 `["cfg", "upgrade"]` events (the registry's `upgrade` emits `["reg", "upgrade"]`).
 
 `init` sets the auditor to the admin. A deployment using the manual approval path must call
@@ -212,6 +233,8 @@ invoked the engine, so a firewall or a protected contract will trap with the eng
 | 9 | `InvalidConfiguration` | Constructor only: `auto_validity_secs` or `manual_validity_secs` is 0 or above 30 days (`MAX_VALIDITY_SECS`), or `max_skew_secs` exceeds `auto_validity_secs`. |
 | 10 | `Paused` | The engine is paused (see [Emergency stop](#emergency-stop)): every `require_trustline*` and `add_tx` fails until the admin calls `unpause`. Also returned by `pause` when already paused. |
 | 11 | `NotPaused` | `unpause` was called on an engine that is not paused. |
+| 12 | `NoPendingAdmin` | `accept_admin_transfer` or `cancel_admin_transfer` without a pending transfer (never started, cancelled, or already accepted). |
+| 13 | `AdminTransferNotReady` | `accept_admin_transfer` before `accept_after`: the admin transfer delay has not passed. |
 
 `TxState` values returned by `get_tx_state`: `Approved`, `Rejected`, `Expired`, `Pending`,
 `Unknown`. `Unknown` means no entry exists, which is also what an archived or already

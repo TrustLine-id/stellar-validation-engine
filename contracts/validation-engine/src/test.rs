@@ -443,7 +443,13 @@ fn admin_changes_and_upgrades_emit_events() {
     client.set_auditor(&new_auditor);
     assert_eq!(last_event_topics(&env, &client.address), topics(&env, "cfg", "auditor"));
 
-    client.transfer_admin(&new_admin);
+    client.begin_admin_transfer(&new_admin);
+    assert_eq!(last_event_topics(&env, &client.address), topics(&env, "cfg", "adm_start"));
+    client.cancel_admin_transfer();
+    assert_eq!(last_event_topics(&env, &client.address), topics(&env, "cfg", "adm_cancel"));
+    client.begin_admin_transfer(&new_admin);
+    env.ledger().with_mut(|l| l.timestamp += ve_core::ADMIN_TRANSFER_DELAY_SECS);
+    client.accept_admin_transfer();
     assert_eq!(last_event_topics(&env, &client.address), topics(&env, "cfg", "admin"));
     assert_eq!(client.admin(), new_admin);
 
@@ -595,4 +601,160 @@ fn upgrade_keeps_the_pause() {
     client.upgrade(&wasm_hash);
     assert!(client.paused());
     assert_eq!(client.pausers(), Vec::from_array(&env, [admin]));
+}
+
+#[test]
+fn admin_transfer_takes_two_steps_and_three_days() {
+    let (env, admin, _oracle, _protocol, client) = setup();
+    let new_admin = Address::generate(&env);
+    assert_eq!(client.admin_transfer_delay(), 3 * 86_400);
+    assert_eq!(client.pending_admin(), None);
+    assert_eq!(client.try_accept_admin_transfer(), Err(Ok(Error::NoPendingAdmin)));
+
+    let start = env.ledger().timestamp();
+    client.begin_admin_transfer(&new_admin);
+    assert_eq!(
+        client.pending_admin(),
+        Some(PendingAdmin {
+            new_admin: new_admin.clone(),
+            accept_after: start + 3 * 86_400,
+        })
+    );
+    // Nothing changes until the new admin accepts, after the delay.
+    assert_eq!(client.admin(), admin);
+    env.ledger().with_mut(|l| l.timestamp = start + 3 * 86_400 - 1);
+    assert_eq!(
+        client.try_accept_admin_transfer(),
+        Err(Ok(Error::AdminTransferNotReady))
+    );
+    assert_eq!(client.admin(), admin);
+
+    env.ledger().with_mut(|l| l.timestamp = start + 3 * 86_400);
+    client.accept_admin_transfer();
+    assert_eq!(client.admin(), new_admin);
+    assert_eq!(client.pending_admin(), None);
+
+    // The former admin has no right left.
+    let contract_id = client.address.clone();
+    let configure = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "set_validation_configuration",
+        args: (false, false, None::<String>).into_val(&env),
+        sub_invokes: &[],
+    };
+    assert!(client
+        .mock_auths(&[MockAuth { address: &admin, invoke: &configure }])
+        .try_set_validation_configuration(&false, &false, &None)
+        .is_err());
+}
+
+#[test]
+fn admin_transfer_needs_the_new_admin_signature() {
+    let (env, admin, _oracle, _protocol, client) = setup();
+    let new_admin = Address::generate(&env);
+    client.begin_admin_transfer(&new_admin);
+    env.ledger().with_mut(|l| l.timestamp += ve_core::ADMIN_TRANSFER_DELAY_SECS);
+
+    let contract_id = client.address.clone();
+    let accept = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "accept_admin_transfer",
+        args: ().into_val(&env),
+        sub_invokes: &[],
+    };
+    assert!(client
+        .mock_auths(&[MockAuth { address: &admin, invoke: &accept }])
+        .try_accept_admin_transfer()
+        .is_err());
+    assert_eq!(client.admin(), admin);
+
+    client
+        .mock_auths(&[MockAuth { address: &new_admin, invoke: &accept }])
+        .accept_admin_transfer();
+    assert_eq!(client.admin(), new_admin);
+}
+
+#[test]
+fn begin_admin_transfer_needs_the_admin_signature() {
+    let (env, _admin, _oracle, _protocol, client) = setup();
+    let attacker = Address::generate(&env);
+    env.set_auths(&[]);
+    assert!(client.try_begin_admin_transfer(&attacker).is_err());
+    assert!(client.try_cancel_admin_transfer().is_err());
+    env.mock_all_auths();
+    assert_eq!(client.pending_admin(), None);
+}
+
+#[test]
+fn a_cancelled_or_replaced_transfer_cannot_be_accepted() {
+    let (env, admin, _oracle, _protocol, client) = setup();
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+
+    assert_eq!(client.try_cancel_admin_transfer(), Err(Ok(Error::NoPendingAdmin)));
+    client.begin_admin_transfer(&first);
+    client.cancel_admin_transfer();
+    env.ledger().with_mut(|l| l.timestamp += ve_core::ADMIN_TRANSFER_DELAY_SECS);
+    assert_eq!(client.try_accept_admin_transfer(), Err(Ok(Error::NoPendingAdmin)));
+    assert_eq!(client.admin(), admin);
+
+    // A new transfer replaces the pending one and restarts the delay.
+    client.begin_admin_transfer(&first);
+    env.ledger().with_mut(|l| l.timestamp += ve_core::ADMIN_TRANSFER_DELAY_SECS - 10);
+    client.begin_admin_transfer(&second);
+    env.ledger().with_mut(|l| l.timestamp += 10);
+    assert_eq!(
+        client.try_accept_admin_transfer(),
+        Err(Ok(Error::AdminTransferNotReady))
+    );
+    env.ledger().with_mut(|l| l.timestamp += ve_core::ADMIN_TRANSFER_DELAY_SECS);
+    client.accept_admin_transfer();
+    assert_eq!(client.admin(), second);
+}
+
+#[test]
+fn admin_transfer_delay_changes_after_a_wait() {
+    let (env, _admin, _oracle, _protocol, client) = setup();
+    let day = 86_400u64;
+    let start = env.ledger().timestamp();
+
+    // An increase applies after min(new delay, 5 days)
+    client.change_admin_transfer_delay(&(10 * day));
+    assert_eq!(
+        client.pending_admin_transfer_delay(),
+        Some(PendingAdminDelay {
+            new_delay: 10 * day,
+            effect_after: start + 5 * day,
+        })
+    );
+    assert_eq!(client.admin_transfer_delay(), 3 * day);
+    env.ledger().with_mut(|l| l.timestamp = start + 5 * day);
+    assert_eq!(client.admin_transfer_delay(), 10 * day);
+    assert_eq!(client.pending_admin_transfer_delay(), None);
+
+    // A decrease applies after the difference, so it is never faster than the current delay
+    let now = env.ledger().timestamp();
+    client.change_admin_transfer_delay(&day);
+    assert_eq!(
+        client.pending_admin_transfer_delay().unwrap().effect_after,
+        now + 9 * day
+    );
+    // ... and a transfer begun meanwhile still waits for the current delay
+    let new_admin = Address::generate(&env);
+    client.begin_admin_transfer(&new_admin);
+    assert_eq!(client.pending_admin().unwrap().accept_after, now + 10 * day);
+
+    // A change that has not taken effect yet can be rolled back
+    client.rollback_admin_transfer_delay();
+    assert_eq!(client.pending_admin_transfer_delay(), None);
+    env.ledger().with_mut(|l| l.timestamp = now + 9 * day);
+    assert_eq!(client.admin_transfer_delay(), 10 * day);
+}
+
+#[test]
+fn only_the_admin_changes_the_admin_transfer_delay() {
+    let (env, _admin, _oracle, _protocol, client) = setup();
+    env.set_auths(&[]);
+    assert!(client.try_change_admin_transfer_delay(&0).is_err());
+    assert!(client.try_rollback_admin_transfer_delay().is_err());
 }

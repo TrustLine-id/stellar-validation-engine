@@ -39,6 +39,17 @@ pub struct TxExecuted {
     pub final_id: BytesN<32>,
 }
 
+#[contractevent(topics = ["cfg", "adm_start"], data_format = "vec")]
+pub struct AdminTransferStarted {
+    pub new_admin: Address,
+    pub accept_after: u64,
+}
+
+#[contractevent(topics = ["cfg", "adm_cancel"], data_format = "single-value")]
+pub struct AdminTransferCanceled {
+    pub new_admin: Address,
+}
+
 #[contractevent(topics = ["cfg", "admin"], data_format = "vec")]
 pub struct AdminTransferred {
     pub old_admin: Address,
@@ -71,3 +82,12 @@ pub struct Unpaused {
 pub struct Upgraded {
     pub new_wasm_hash: BytesN<32>,
 }
+
+#[contractevent(topics = ["cfg", "dly_sched"], data_format = "vec")]
+pub struct AdminDelayChangeScheduled {
+    pub new_delay: u64,
+    pub effect_after: u64,
+}
+
+#[contractevent(topics = ["cfg", "dly_cancel"], data_format = "vec")]
+pub struct AdminDelayChangeCanceled {}

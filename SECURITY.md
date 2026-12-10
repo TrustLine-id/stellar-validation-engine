@@ -35,7 +35,7 @@ specific intent, and lets exactly one call spend it.
 
 | Role | Held by | Can do | Authorization |
 |---|---|---|---|
-| **VE admin** | Deployer key | `transfer_admin`, `set_auditor`, `set_validation_configuration`, `upgrade`, `grant_pauser` / `revoke_pauser`, `unpause` | `admin.require_auth()` |
+| **VE admin** | Deployer key | `begin_admin_transfer` / `cancel_admin_transfer` (the new admin accepts after the admin transfer delay, 3 days initially), `change_admin_transfer_delay` / `rollback_admin_transfer_delay`, `set_auditor`, `set_validation_configuration`, `upgrade`, `grant_pauser` / `revoke_pauser`, `unpause` | `admin.require_auth()` |
 | **Auditor** | Defaults to the admin at `init` | `approve_or_reject_tx` on Pending proofs | `auditor.require_auth()` |
 | **Pauser** | The admin at `init`; others granted by the admin | `pause` (fail-closed emergency stop) | `pauser.require_auth()` **and** `is_pauser(pauser)` |
 | **Oracle** | Trustline backend publisher key | `add_tx` (publish proofs) | `oracle.require_auth()` **and** `registry.is_oracle(oracle)` |
