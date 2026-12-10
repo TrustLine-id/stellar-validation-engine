@@ -460,7 +460,8 @@ pub fn upgrade(env: &Env, new_wasm_hash: BytesN<32>) {
         new_wasm_hash: new_wasm_hash.clone(),
     }
     .publish(env);
-    env.deployer().update_current_contract_wasm(new_wasm_hash);
+    env.deployer()
+        .update_current_contract(soroban_sdk::ContractExecutable::Wasm(new_wasm_hash));
 }
 
 pub fn version(_env: &Env) -> u32 {
