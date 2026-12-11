@@ -20,7 +20,7 @@ use trustline_sdk::types::ValidationMode;
 use clients::{SanctionsListClient, TrustlineRegistryClient};
 use events::{
     AdminDelayChangeCanceled, AdminDelayChangeScheduled, AdminTransferCanceled, AdminTransferStarted, AdminTransferred, AuditorUpdated, ConfigInit, ConfigUpdated, Paused, PauserUpdated, TxAdded,
-    TxApproval, TxExecuted, TxPending, Unpaused, Upgraded,
+    TxApproval, TxExecuted, TxPending, Unpaused, Upgraded, ValidationRegistryUpdated,
 };
 
 pub use clients::ValidationOracleClient;
@@ -327,6 +327,23 @@ pub fn set_auditor(env: &Env, new_auditor: Address) {
     AuditorUpdated {
         old_auditor,
         new_auditor,
+    }
+    .publish(env);
+}
+
+/// Points the engine at another registry: oracle checks (`add_tx`) and later sanctions key lookups
+/// (`set_validation_configuration`) use it from now on. The sanctions list already resolved is kept.
+pub fn update_validation_registry(env: &Env, new_registry: Address) {
+    let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    admin.require_auth();
+    let previous_registry: Address = env.storage().instance().get(&DataKey::Registry).unwrap();
+    env.storage()
+        .instance()
+        .set(&DataKey::Registry, &new_registry);
+    bump_instance(env);
+    ValidationRegistryUpdated {
+        previous_registry,
+        new_registry,
     }
     .publish(env);
 }

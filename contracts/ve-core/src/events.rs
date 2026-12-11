@@ -16,6 +16,12 @@ pub struct ConfigUpdated {
     pub sanctions_enabled: bool,
 }
 
+#[contractevent(topics = ["cfg", "registry"], data_format = "vec")]
+pub struct ValidationRegistryUpdated {
+    pub previous_registry: Address,
+    pub new_registry: Address,
+}
+
 #[contractevent(topics = ["tx", "added"], data_format = "vec")]
 pub struct TxAdded {
     pub final_id: BytesN<32>,

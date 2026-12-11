@@ -430,6 +430,17 @@ fn last_event_topics(env: &Env, contract: &Address) -> std::vec::Vec<std::string
         .collect()
 }
 
+fn last_event_data(env: &Env, contract: &Address) -> Vec<Address> {
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::xdr::ContractEventBody;
+    use soroban_sdk::{TryFromVal, Val};
+    let all = env.events().all().filter_by_contract(contract);
+    let event = all.events().last().expect("no event from contract").clone();
+    let ContractEventBody::V0(body) = event.body;
+    let data = Val::try_from_val(env, &body.data).unwrap();
+    Vec::<Address>::try_from_val(env, &data).unwrap()
+}
+
 fn topics(_env: &Env, a: &str, b: &str) -> std::vec::Vec<std::string::String> {
     std::vec![a.into(), b.into()]
 }
@@ -757,4 +768,59 @@ fn only_the_admin_changes_the_admin_transfer_delay() {
     env.set_auths(&[]);
     assert!(client.try_change_admin_transfer_delay(&0).is_err());
     assert!(client.try_rollback_admin_transfer_delay().is_err());
+}
+
+#[test]
+fn admin_moves_the_engine_to_another_registry() {
+    let (env, admin, oracle, protocol, client) = setup();
+    let old_registry = client.registry();
+    let new_oracle = Address::generate(&env);
+    let new_registry = env.register(TrustlineRegistry, (&admin,));
+    trustline_registry::TrustlineRegistryClient::new(&env, &new_registry).add_oracle(&new_oracle);
+    let policy = BytesN::from_array(&env, &[3u8; 32]);
+    let sender = Address::generate(&env);
+    let id_for = |data: &[u8]| {
+        intent_id(
+            &env,
+            ValidationMode::Dapp,
+            &sender,
+            &protocol,
+            1,
+            &Bytes::from_slice(&env, data),
+        )
+    };
+
+    client.update_validation_registry(&new_registry);
+    assert_eq!(
+        last_event_topics(&env, &client.address),
+        topics(&env, "cfg", "registry")
+    );
+    assert_eq!(
+        last_event_data(&env, &client.address),
+        Vec::from_array(&env, [old_registry.clone(), new_registry.clone()])
+    );
+    assert_eq!(client.registry(), new_registry);
+
+    // Proofs are now checked against the new registry's oracles only
+    let ts = env.ledger().timestamp();
+    assert!(client
+        .try_add_tx(&oracle, &id_for(b"old"), &policy, &ts, &false)
+        .is_err());
+    client.add_tx(&new_oracle, &id_for(b"new"), &policy, &ts, &false);
+
+    // And back
+    client.update_validation_registry(&old_registry);
+    assert_eq!(client.registry(), old_registry);
+    client.add_tx(&oracle, &id_for(b"back"), &policy, &ts, &false);
+}
+
+#[test]
+fn only_the_admin_changes_the_registry() {
+    let (env, admin, _oracle, _protocol, client) = setup();
+    let other = env.register(TrustlineRegistry, (&admin,));
+    let before = client.registry();
+    env.set_auths(&[]);
+    assert!(client.try_update_validation_registry(&other).is_err());
+    env.mock_all_auths();
+    assert_eq!(client.registry(), before);
 }

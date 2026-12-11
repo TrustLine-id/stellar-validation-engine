@@ -92,6 +92,10 @@ impl ValidationEngine {
         ve_core::set_auditor(&env, new_auditor)
     }
 
+    pub fn update_validation_registry(env: Env, new_registry: Address) {
+        ve_core::update_validation_registry(&env, new_registry)
+    }
+
     pub fn set_validation_configuration(
         env: Env,
         trustline_enabled: bool,

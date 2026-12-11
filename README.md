@@ -100,7 +100,7 @@ Injectable facade over `ve-core` (`ValidationEngine` contract) whose `__construc
 
 ### trustline-oracle-ve
 
-Production facade over `ve-core` (`TrustlineOracleVE` contract) with the Trustline registry address baked into the WASM at **deploy time** (`VALIDATION_REGISTRY` in `registry_address.rs`). Prefer this for production. Patching the const only affects **new** Wasm builds / new deploys; upgrading an existing instance does **not** re-read the const (registry is stored in instance storage at construction).
+Production facade over `ve-core` (`TrustlineOracleVE` contract) with the Trustline registry address baked into the WASM at **deploy time** (`VALIDATION_REGISTRY` in `registry_address.rs`). Prefer this for production. Patching the const only affects **new** Wasm builds / new deploys; upgrading an existing instance does **not** re-read the const (registry is stored in instance storage at construction). The admin moves an existing instance to another registry with `update_validation_registry`.
 
 ## Implementation Contracts
 
@@ -169,6 +169,7 @@ means only the protected contract can spend proofs addressed to it.
 | `accept_admin_transfer` | `() -> Result<(), Error>` | `new_admin`, after `accept_after` |
 | `set_auditor` | `(new_auditor: Address)` | `admin` |
 | `set_validation_configuration` | `(trustline_enabled: bool, sanctions_enabled: bool, sanctions_key: Option<String>) -> Result<(), Error>` | `admin` |
+| `update_validation_registry` | `(new_registry: Address)` | `admin` |
 | `upgrade` | `(new_wasm_hash: BytesN<32>)` | `admin` |
 | `paused` | `() -> bool` | none |
 | `pausers` / `is_pauser` | `() -> Vec<Address>` / `(account: Address) -> bool` | none |
@@ -192,6 +193,10 @@ that has not applied yet. Events: `["cfg", "dly_sched"]` (`new_delay`, `effect_a
 
 `accept_admin_transfer`, `set_auditor` and `upgrade` emit `["cfg", "admin"]`, `["cfg", "auditor"]` and
 `["cfg", "upgrade"]` events.
+
+`update_validation_registry(new_registry)` points the engine at another registry: `add_tx` then
+accepts only that registry's oracles, and `set_validation_configuration` resolves sanctions keys in it.
+The sanctions list already resolved is kept. Event: `["cfg", "registry"]` (`previous_registry`, `new_registry`).
 
 `init` sets the auditor to the admin. A deployment using the manual approval path must call
 `set_auditor` to separate the roles. Setting `trustline_enabled = false` disables enforcement
@@ -247,8 +252,8 @@ Events: `["reg", "oracle"]` (`oracle`, `approved`), `["reg", "guardian"]` (`acco
 The `admin` passed to the constructor controls the engine's sensitive operations:
 
 - WASM upgrades (`upgrade`)
-- Validation configuration (`set_validation_configuration`, including `trustline_enabled = false`,
-  which disables enforcement)
+- Validation configuration and registry (`set_validation_configuration`, including
+  `trustline_enabled = false`, which disables enforcement; `update_validation_registry`)
 - Roles (`set_auditor`, `grant_pauser` / `revoke_pauser`), resuming after a pause (`unpause`)
 - Admin transfers (`begin_admin_transfer` / `cancel_admin_transfer`)
 
@@ -281,7 +286,7 @@ Recommended per-operation configuration of the timelock for the engine:
 
 | Engine operation | Delay | Trustline proof to schedule |
 |---|---|---|
-| `upgrade`, `set_validation_configuration`, `set_auditor`, `begin_admin_transfer`, `change_admin_transfer_delay` | long (the timelock's default) | yes |
+| `upgrade`, `set_validation_configuration`, `update_validation_registry`, `set_auditor`, `begin_admin_transfer`, `change_admin_transfer_delay` | long (the timelock's default) | yes |
 | `grant_pauser`, `revoke_pauser`, `rollback_admin_transfer_delay` | default | yes |
 | `accept_admin_transfer` | default | **no**: it only completes a transfer the current admin started |
 | `unpause` | short | **no**: while the engine is paused it rejects every proof, so resuming must not need one |
