@@ -103,7 +103,7 @@ clients who do not accept it pause their engine and move it to another registry
 | VE admin | Disable enforcement entirely via `set_validation_configuration(trustline_enabled = false)`, point the engine at another registry, replace the auditor, upgrade the WASM. This is the highest-value key, hence the recommended Trustline-protected timelock with a multisig as canceller (README, *VE admin*): its actions then need a Trustline proof to be scheduled and are public for the timelock delay before they apply. |
 | Registry admin | Authorize an arbitrary oracle, which is equivalent to publisher compromise, and take over records. The admin is the registry's timelock: each of these needs the proposer multisig and is public for at least 48 hours, during which a canceller can veto it. |
 | Registry timelock proposer (multisig) | Schedule any registry change, or a change of the timelock itself. Nothing applies before the delay, and any canceller can veto it. |
-| Registry timelock canceller | Cancel scheduled operations: it can delay a legitimate change, not make one. Its role is revoked through the timelock. |
+| Registry timelock canceller | Cancel scheduled operations, including the revocation of its own role: it can freeze the registry's administration, never make a change (limitation 10). |
 | VE timelock proposer | Schedule changes of the engine. Each needs a Trustline proof, unless it waits for the escape delay (7 days recommended) or is configured without one (`unpause`, `revoke_pauser`, `accept_admin_transfer`); all are public for their delay and the cancellers can veto them. |
 | Registry guardian | Remove oracles: every VE of the network then refuses new proofs until the admin adds an oracle back. Cancel admin transfers and changes of the admin transfer delay, delaying a legitimate one. Denial of service only; it cannot let anything through. The admin revokes it with `revoke_guardian`. |
 | Auditor | Approve or reject Pending proofs. No effect on the auto-approved path. |
@@ -205,6 +205,13 @@ compromised or misbehaving privileged key, or affect only the manual approval pa
    oracles and guardians but can no longer change (guardians still act), and an engine stays
    on its configuration. Keep the proposer a multisig, never call `renounce_role` on it, and
    watch the timelocks' role events.
+
+10. **A canceller can veto its own removal.** The registry's timelock administers itself, so
+   that no admin can bypass its delay and its veto: revoking a canceller is an operation of the
+   timelock, which that canceller can cancel. A canceller whose key is stolen can thus freeze the
+   registry's administration. This is a deadlock, not a security risk: cancelling makes no
+   change, and the registry keeps working. The same holds for a VE timelock that administers
+   itself. Recovery and mitigations: README, *Registry admin*.
 
 ---
 

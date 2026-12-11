@@ -373,10 +373,28 @@ single key ever administers the registry, not even during the deployment.
 | `cancel_admin_transfer`, `rollback_admin_transfer_delay` | guardians at once, or the timelock | at once (guardians) |
 | `remove_oracle` | guardians, not through the timelock | at once |
 
-Recommended setup: a multisig account as proposer, a second multisig or the team members'
-accounts as cancellers, no executors (anyone executes a ready operation), no external admin (the
-timelock administers itself), and monitoring of the registry's and the timelock's events.
-`oracles()` lists the trusted oracles.
+Recommended setup: a multisig account as proposer, the team members' accounts as cancellers, so
+that each of them can veto alone, no executors (anyone executes a ready operation), no external
+admin (the timelock administers itself, see below), and monitoring of the registry's and the
+timelock's events. `oracles()` lists the trusted oracles.
+
+**Why the timelock administers itself.** The registry's timelock has no external admin: changing
+its delay (`update_delay`) or its proposers, executors and cancellers (`grant_role`,
+`revoke_role`) is an operation of the timelock itself, which waits for its delay and can be
+vetoed like any other. An external admin, even a multisig, would change them at once: it could
+revoke every canceller and shorten the delay, then change the registry without delay and without
+veto. The delay and the veto would then protect against everyone but that admin.
+
+The consequence is a **risk of deadlock, not a security risk**: a canceller can also veto its own
+removal. A canceller whose key is stolen can thus cancel every operation of the timelock, for as
+long as the attacker wants, and the registry's administration is frozen. It cannot do anything
+else: cancelling grants nothing and changes nothing. The registry keeps working (its oracles
+publish, the engines validate, guardians still remove an oracle at once). The way out is a new
+registry with its own timelock, to which each engine moves with `update_validation_registry`.
+Keep the canceller keys on hardware wallets. A canceller is a Stellar account, so it can also hold
+a recovery signer whose weight alone reaches the account's high threshold, while the canceller
+key's does not: a stolen key is then replaced without changing the account's address, and so
+without any operation of the timelock.
 
 **Guardians** remove an oracle, drop a pending admin transfer (`cancel_admin_transfer`) or a
 pending change of the admin transfer delay (`rollback_admin_transfer_delay`) at once, without delay
