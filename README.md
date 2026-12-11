@@ -26,6 +26,7 @@ should be a Trustline-protected timelock: see [VE admin](#ve-admin-admin).
 ```
 contracts/
   trustline-registry/   # Shared TL registry (oracles + set_record / get_record / get_all_records)
+  registry-timelock/    # Registry admin: OpenZeppelin's timelock controller (MIT)
   ve-core/              # Shared VE logic + CPI clients (lib only)
   validation-engine/    # Injectable registry constructor (tests / generic deploys)
   trustline-oracle-ve/  # Production VE (hardcoded VALIDATION_REGISTRY in WASM)
@@ -82,6 +83,17 @@ Trustline-controlled registry (`TrustlineRegistry` contract):
 
 Not upgradeable (see [Registry admin](#registry-admin)).
 
+### registry-timelock
+
+Admin of the registry: OpenZeppelin's timelock controller for Soroban
+([stellar-contracts](https://github.com/OpenZeppelin/stellar-contracts) v0.8.0,
+`examples/timelock-controller`, MIT License, see its `LICENSE`), with one addition: extra
+cancellers in the constructor. Constructor: `(min_delay, proposers, executors, cancellers, admin)`,
+delays in ledgers. Proposers schedule (`schedule`) and cancel, cancellers only cancel (`cancel`),
+executors execute (`execute`; anyone when there are none). With `admin = None`, the timelock
+administers itself: its own roles and `update_delay` also go through its delay. Its tests run the
+hand-over of the registry.
+
 ### validation-engine
 
 Injectable facade over `ve-core` (`ValidationEngine` contract) whose `__constructor` takes an explicit `registry` address. Used for unit tests and custom deploys.
@@ -96,6 +108,7 @@ Production facade over `ve-core` (`TrustlineOracleVE` contract) with the Trustli
 - **validation-engine** — Injectable-registry engine for tests and generic deploys
 - **sanctions-list** — Owner-controlled sanctions list for testing and development
 - **trustline-registry** — Shared oracle allowlist + key → address records (not upgradeable)
+- **registry-timelock** — Admin of the registry: OpenZeppelin's timelock controller
 
 ## Contract interface
 
@@ -309,8 +322,8 @@ configuration change then goes through the timelock from the start.
 
 The registry is shared by every VE of the network: `is_oracle` decides whose proofs they all
 accept. It is **not upgradeable**, and its admin should be a
-standard timelock whose proposer is a multisig, such as OpenZeppelin's timelock controller for
-Soroban.
+standard timelock whose proposer is a multisig: [`registry-timelock`](#registry-timelock),
+OpenZeppelin's timelock controller for Soroban.
 
 | Registry operation | Who | Delay |
 |---|---|---|
@@ -410,6 +423,7 @@ Run a single package:
 ```bash
 cargo test -p validation-engine --lib
 cargo test -p trustline-registry --lib
+cargo test -p registry-timelock
 ```
 
 ### Deploy (testnet)

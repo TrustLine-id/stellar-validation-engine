@@ -11,6 +11,7 @@
 # Verify:
 #   ./scripts/check-wasm-hashes.sh
 
+registry_timelock.wasm 348d6318946217e344fa2b31092746e5c1ef64acf24004e4ae2be684f2c8171b
 sanctions_list.wasm 08c72a4bf781ed1e7942a9914c1b915e0c5a8e1d5d6e5a8a3bb819a7b8d7b1ca
 trustline_oracle_ve.wasm 7de906fc78a8afd6176ac37a8d28769eab6f50a5a7ecdfbc38b84f9ac0839b52
 trustline_registry.wasm d319c559341e6df6769871c04fc37972d2550e8eaa9a14df63ee690480f8146b

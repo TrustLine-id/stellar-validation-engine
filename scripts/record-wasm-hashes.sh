@@ -35,7 +35,7 @@ OUT="$ROOT/wasm-hashes.txt"
 #   ./scripts/check-wasm-hashes.sh
 
 HEADER
-  for name in sanctions_list.wasm trustline_oracle_ve.wasm trustline_registry.wasm validation_engine.wasm; do
+  for name in registry_timelock.wasm sanctions_list.wasm trustline_oracle_ve.wasm trustline_registry.wasm validation_engine.wasm; do
     path="$ROOT/target/wasm32v1-none/release/$name"
     hash="$(sha256sum "$path" | awk '{print $1}')"
     echo "$name $hash"
