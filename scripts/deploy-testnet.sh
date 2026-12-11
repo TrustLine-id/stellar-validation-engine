@@ -2,7 +2,7 @@
 # Deploy Trustline core on a Stellar network:
 #   1) The registry's timelock (registry-timelock: OpenZeppelin's timelock controller), administering itself
 #   2) TrustlineRegistry, administered by the timelock from the start, with its oracles and guardians
-#   3) Patch VALIDATION_REGISTRY, build & upload the TrustlineOracleVE WASM (no deploy)
+#   3) Patch this network's VALIDATION_REGISTRY, build & upload the TrustlineOracleVE WASM (no deploy)
 #   4) Append an entry to deployments.json (committed reference for clients)
 #
 # The deployer key never holds the registry: every change to it goes through the timelock, where a multisig
@@ -24,7 +24,7 @@
 #                        at least that on mainnet)
 #
 # Writes (commit & push):
-#   contracts/trustline-oracle-ve/src/registry_address.rs  (patched VALIDATION_REGISTRY)
+#   contracts/trustline-oracle-ve/src/registry_address.rs  (this network's VALIDATION_REGISTRY)
 #   deployments.json                                       (append ve_uploads entry)
 set -euo pipefail
 
@@ -40,10 +40,11 @@ LEDGER_SECS=5
 DELAY="${TIMELOCK_DELAY:-34560}"
 
 # Trustline backend chain ids: 1=mainnet, 2=testnet, 3=futurenet
+# The engine is built for mainnet by default, with a cargo feature for the other networks.
 case "$NETWORK" in
-  mainnet) CHAIN_ID=1 ;;
-  testnet) CHAIN_ID=2 ;;
-  futurenet) CHAIN_ID=3 ;;
+  mainnet) CHAIN_ID=1; VE_FEATURES=() ;;
+  testnet) CHAIN_ID=2; VE_FEATURES=(--features testnet) ;;
+  futurenet) CHAIN_ID=3; VE_FEATURES=(--features futurenet) ;;
   *)
     echo "ERROR: unsupported STELLAR_NETWORK='$NETWORK' (expected mainnet|testnet|futurenet)" >&2
     exit 1
@@ -94,14 +95,25 @@ view() {
   stellar contract invoke --id "$id" --network "$NETWORK" --source-account "$SOURCE" --send=no -- "$@" | strip_quotes
 }
 
+# Rewrite (or add) this network's VALIDATION_REGISTRY line, keeping the other networks' lines.
 patch_registry_const() {
-  local id="$1"
-  cat > "$REGISTRY_RS" <<EOF
-//! Patched by \`scripts/deploy-testnet.sh\` after TrustlineRegistry deploy.
-//! Commit this file with the live registry strkey (C…) used by uploaded VE WASMs.
-
-pub const VALIDATION_REGISTRY: &str = "$id";
-EOF
+  python3 - "$REGISTRY_RS" "$NETWORK" "$1" <<'PY'
+import sys
+path, network, registry = sys.argv[1:4]
+cfg = {
+    "mainnet": 'not(any(feature = "testnet", feature = "futurenet"))',
+    "testnet": 'feature = "testnet"',
+    "futurenet": 'feature = "futurenet"',
+}[network]
+attr = f"#[cfg({cfg})]"
+line = f'pub const VALIDATION_REGISTRY: &str = "{registry}";'
+lines = open(path, encoding="utf-8").read().splitlines()
+if attr in lines:
+    lines[lines.index(attr) + 1] = line
+else:
+    lines += [attr, line]
+open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
 }
 
 # On-chain contract version() constants (baked into WASM / deployed registry).
@@ -210,7 +222,7 @@ echo "==> Patching trustline-oracle-ve VALIDATION_REGISTRY"
 patch_registry_const "$REG_ID"
 
 echo "==> Building & uploading TrustlineOracleVE"
-(cd "$ROOT" && stellar contract build --package trustline-oracle-ve >/dev/null)
+(cd "$ROOT" && stellar contract build --package trustline-oracle-ve "${VE_FEATURES[@]}" >/dev/null)
 VE_WASM="$ROOT/target/wasm32v1-none/release/trustline_oracle_ve.wasm"
 VE_WASM_HASH="$(stellar contract upload --wasm "$VE_WASM" --network "$NETWORK" --source-account "$SOURCE" | strip_quotes)"
 echo "VE_WASM_HASH=$VE_WASM_HASH"

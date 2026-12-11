@@ -18,5 +18,18 @@
         "registry_timelock_wasm_hash": "348d6318946217e344fa2b31092746e5c1ef64acf24004e4ae2be684f2c8171b"
       }
     ]
+  },
+  "mainnet": {
+    "ve_uploads": [
+      {
+        "wasm_hash": "e7b1c3c2c3c1d131385f45b6bc01b591f43db6dd9121a69794cc5993e84069c1",
+        "version": 3,
+        "chain_id": 1,
+        "registry_contract_id": "CCZBIQVKXPKM6RJMF27L374UGTQQ7VZQD2C5723ZUZQQCFXZAU5ASPSN",
+        "registry_version": 3,
+        "registry_timelock": "CA4BQRXTWIIGF6I4UKE4GSJA5DJFO2XV5SSKDWMZDPCH4TEAK5OPKSZJ",
+        "registry_timelock_wasm_hash": "348d6318946217e344fa2b31092746e5c1ef64acf24004e4ae2be684f2c8171b"
+      }
+    ]
   }
 }

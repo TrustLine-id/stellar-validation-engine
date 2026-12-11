@@ -29,7 +29,7 @@ contracts/
   registry-timelock/    # Registry admin: OpenZeppelin's timelock controller (MIT)
   ve-core/              # Shared VE logic + CPI clients (lib only)
   validation-engine/    # Injectable registry constructor (tests / generic deploys)
-  trustline-oracle-ve/  # Production VE (hardcoded VALIDATION_REGISTRY in WASM)
+  trustline-oracle-ve/  # Production VE (VALIDATION_REGISTRY in WASM; mainnet, or feature `testnet`)
   sanctions-list/       # Reference sanctions list (is_sanctioned)
 scripts/
   deploy-testnet.sh      # Deploy registry + its timelock, patch VALIDATION_REGISTRY (Trustline core)
@@ -101,7 +101,7 @@ Injectable facade over `ve-core` (`ValidationEngine` contract) whose `__construc
 
 ### trustline-oracle-ve
 
-Production facade over `ve-core` (`TrustlineOracleVE` contract) with the Trustline registry address baked into the WASM at **deploy time** (`VALIDATION_REGISTRY` in `registry_address.rs`). Prefer this for production. Patching the const only affects **new** Wasm builds / new deploys; upgrading an existing instance does **not** re-read the const (registry is stored in instance storage at construction). The admin moves an existing instance to another registry with `update_validation_registry`.
+Production facade over `ve-core` (`TrustlineOracleVE` contract) with the Trustline registry address baked into the WASM at **deploy time** (`VALIDATION_REGISTRY` in `registry_address.rs`, one line per network). The default build is bound to the mainnet registry; `stellar contract build --package trustline-oracle-ve --features testnet` builds the engine bound to the testnet registry. Prefer this for production. Patching the const only affects **new** Wasm builds / new deploys; upgrading an existing instance does **not** re-read the const (registry is stored in instance storage at construction). The admin moves an existing instance to another registry with `update_validation_registry`.
 
 ## Implementation Contracts
 
@@ -470,6 +470,8 @@ Builds are reproducible with the pinned Rust (`rust-toolchain.toml`) and Stellar
 (`versions.env`). The sha256 digests of the release WASM must match the committed
 [`wasm-hashes.txt`](wasm-hashes.txt): clients deploy `TrustlineOracleVE` by the hash
 published in `deployments.json`, so anyone can rebuild it from the tagged commit and compare.
+`trustline_oracle_ve.wasm` is the mainnet engine; `check-wasm-hashes.sh` also builds the testnet
+engine (feature `testnet`, in `target/testnet`) and checks it as `trustline_oracle_ve.testnet.wasm`.
 After an intentional contract change, rebuild without a local `.cargo/config.toml` and refresh
 the baselines with `./scripts/record-wasm-hashes.sh`.
 
@@ -503,7 +505,8 @@ in one run:
    `TIMELOCK_DELAY` (34560 ledgers, about 2 days, by default);
 2. deploys `TrustlineRegistry` with the timelock as admin, the backend oracles (`BACKEND_ORACLES`)
    and the guardians (`GUARDIANS`), and checks that its admin is the timelock;
-3. patches `VALIDATION_REGISTRY` (commit this) and **uploads** (does not deploy) `trustline-oracle-ve`;
+3. patches this network's `VALIDATION_REGISTRY` line (commit this), builds `trustline-oracle-ve` for
+   it (feature `testnet` on testnet) and **uploads** it (does not deploy);
 4. appends an entry to [`deployments.json`](deployments.json), with the timelock.
 
 The deployer only pays: it gets no right on the registry or the timelock. On mainnet the script

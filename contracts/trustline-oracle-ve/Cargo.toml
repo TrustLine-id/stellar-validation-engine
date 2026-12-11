@@ -9,6 +9,11 @@ license.workspace = true
 crate-type = ["lib", "cdylib"]
 doctest = false
 
+[features]
+# Bind the engine to the testnet (or futurenet) registry instead of mainnet's (registry_address.rs).
+testnet = []
+futurenet = []
+
 [dependencies]
 soroban-sdk = { workspace = true }
 trustline-sdk = { workspace = true }

@@ -18,6 +18,12 @@ echo "Stellar CLI (want $STELLAR_CLI_VERSION): $(stellar --version | head -n1)"
 
 stellar contract build
 
+# The testnet engine (cargo feature `testnet`), built in its own target dir so that it does not
+# overwrite the default (mainnet) build, then copied next to the other release WASM.
+TESTNET_TARGET="$ROOT/target/testnet"
+(cd "$ROOT" && CARGO_TARGET_DIR="$TESTNET_TARGET" stellar contract build --package trustline-oracle-ve --features testnet >/dev/null)
+cp "$TESTNET_TARGET/wasm32v1-none/release/trustline_oracle_ve.wasm" "$ROOT/target/wasm32v1-none/release/trustline_oracle_ve.testnet.wasm"
+
 OUT="$ROOT/wasm-hashes.txt"
 {
   cat <<'HEADER'
@@ -25,8 +31,9 @@ OUT="$ROOT/wasm-hashes.txt"
 # with the pinned Rust + Stellar CLI in versions.env / rust-toolchain.toml,
 # Cargo.lock, and no local .cargo/config.toml override.
 #
-# trustline_oracle_ve.wasm is the hash clients deploy from deployments.json
-# (it embeds VALIDATION_REGISTRY from registry_address.rs).
+# trustline_oracle_ve.wasm is the engine clients deploy on mainnet, and
+# trustline_oracle_ve.testnet.wasm (cargo feature `testnet`) the one they deploy on testnet:
+# each embeds its network's VALIDATION_REGISTRY from registry_address.rs (deployments.json).
 #
 # Regenerate after an intentional contract change:
 #   ./scripts/record-wasm-hashes.sh
@@ -35,7 +42,7 @@ OUT="$ROOT/wasm-hashes.txt"
 #   ./scripts/check-wasm-hashes.sh
 
 HEADER
-  for name in registry_timelock.wasm sanctions_list.wasm trustline_oracle_ve.wasm trustline_registry.wasm validation_engine.wasm; do
+  for name in registry_timelock.wasm sanctions_list.wasm trustline_oracle_ve.wasm trustline_oracle_ve.testnet.wasm trustline_registry.wasm validation_engine.wasm; do
     path="$ROOT/target/wasm32v1-none/release/$name"
     hash="$(sha256sum "$path" | awk '{print $1}')"
     echo "$name $hash"

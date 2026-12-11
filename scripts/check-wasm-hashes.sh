@@ -15,6 +15,12 @@ if [[ ! -f "$EXPECTED" ]]; then
   exit 1
 fi
 
+# The testnet engine (cargo feature `testnet`), built in its own target dir so that it does not
+# overwrite the default (mainnet) build, then copied next to the other release WASM.
+TESTNET_TARGET="$ROOT/target/testnet"
+(cd "$ROOT" && CARGO_TARGET_DIR="$TESTNET_TARGET" stellar contract build --package trustline-oracle-ve --features testnet >/dev/null)
+cp "$TESTNET_TARGET/wasm32v1-none/release/trustline_oracle_ve.wasm" "$ROOT/target/wasm32v1-none/release/trustline_oracle_ve.testnet.wasm"
+
 while read -r name want; do
   [[ -z "${name:-}" || "$name" == \#* ]] && continue
   path="$DIR/$name"
