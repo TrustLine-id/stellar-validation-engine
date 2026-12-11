@@ -7,6 +7,15 @@
         "chain_id": 2,
         "registry_contract_id": "CAOQSLSB4LGPE4JYWTCVURE76LQC5IZUOWLU3NLELXXD6ATNV6B6LHRT",
         "registry_version": 2
+      },
+      {
+        "wasm_hash": "9c7a17422f760ba8e9ab4e833a506edad20bdbc122139feb9efab584c091b6f8",
+        "version": 3,
+        "chain_id": 2,
+        "registry_contract_id": "CCLUORGIQ4DCETWLRJ6QRBU6QEY6BEDHODHFN2IMYR4RPEYMOODQX5SW",
+        "registry_version": 3,
+        "registry_timelock": "CBUD2HVZRJFK6UICAREI3E5ARFY3PLKIFHWOS3IVCX6C6MIK4AN4774H",
+        "registry_timelock_wasm_hash": "348d6318946217e344fa2b31092746e5c1ef64acf24004e4ae2be684f2c8171b"
       }
     ]
   }
