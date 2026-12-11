@@ -236,9 +236,10 @@ admin is the first pauser at `init`; the admin grants and revokes others. Only t
 | `get_all_records` | `() -> (Vec<String>, Vec<Address>)` | none |
 | `remove_record` | `(key: String) -> Result<(), Error>` | `admin` |
 | `begin_admin_transfer` | `(new_admin: Address)` | `admin` |
-| `cancel_admin_transfer` | `() -> Result<(), Error>` | `admin` |
+| `cancel_admin_transfer` | `(caller: Address) -> Result<(), Error>` | `caller`, the admin or a guardian, at once |
 | `accept_admin_transfer` | `() -> Result<(), Error>` | pending `new_admin`, once `admin_transfer_delay()` (3 days initially) has passed |
-| `change_admin_transfer_delay` / `rollback_admin_transfer_delay` | `(new_delay: u64)` / `()` | `admin`; same rules as the VE |
+| `change_admin_transfer_delay` | `(new_delay: u64)` | `admin`; same rules as the VE |
+| `rollback_admin_transfer_delay` | `(caller: Address) -> Result<(), Error>` | `caller`, the admin or a guardian, at once |
 | `admin` / `pending_admin` / `admin_transfer_delay` / `pending_admin_transfer_delay` | views | none |
 | `version` | `() -> u32` (2) | none |
 
@@ -333,16 +334,21 @@ deploys it and starts the hand-over.
 
 | Registry operation | Who | Delay |
 |---|---|---|
-| `add_oracle`, `set_record`, `remove_record`, `grant_guardian`, `revoke_guardian`, `begin_admin_transfer`, `cancel_admin_transfer`, `change_admin_transfer_delay`, `rollback_admin_transfer_delay` | the timelock: the proposer multisig schedules, a canceller can veto, anyone executes | the timelock's delay (at least 48 hours) |
+| `add_oracle`, `set_record`, `remove_record`, `grant_guardian`, `revoke_guardian`, `begin_admin_transfer`, `change_admin_transfer_delay` | the timelock: the proposer multisig schedules, a canceller can veto, anyone executes | the timelock's delay (at least 48 hours) |
 | `accept_admin_transfer` | the timelock, when it receives the admin role | the timelock's delay, after the admin transfer delay |
+| `cancel_admin_transfer`, `rollback_admin_transfer_delay` | guardians at once, or the timelock | at once (guardians) |
 | `remove_oracle` | guardians, not through the timelock | at once |
 
 Recommended setup: a multisig account as proposer, a second multisig or the team members'
 accounts as cancellers, no executors (anyone executes a ready operation), no external admin (the
 timelock administers itself), and monitoring of the registry's and the timelock's events.
 
-**Guardians** remove an oracle at once, without delay and without Trustline: it is a defensive,
-emergency-only action, and it cannot grant anything. The admin is the first guardian; grant the
+**Guardians** remove an oracle, drop a pending admin transfer (`cancel_admin_transfer`) or a
+pending change of the admin transfer delay (`rollback_admin_transfer_delay`) at once, without delay
+and without Trustline: these are defensive, emergency-only actions, and they cannot grant anything.
+Once the timelock has executed a transfer, its cancellers can no longer stop it: during the
+transfer delay (3 days initially), a guardian still can. A guardian can only delay a legitimate
+transfer, until the admin revokes its right. The admin is the first guardian; grant the
 right to whoever must be able to react at once (and revoke the deployer's once the admin has moved
 to the timelock: it keeps the right after the transfer). Removing an oracle is not retroactive:
 proofs it already published stay valid until they expire.

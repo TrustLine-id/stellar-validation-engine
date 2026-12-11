@@ -4,7 +4,8 @@
 //! Trustline Registry (Soroban).
 //!
 //! - Oracle allowlist: `add_oracle` / `remove_oracle` / `is_oracle`
-//! - Guardians: may only remove an oracle, at once (emergency, outside the admin's timelock)
+//! - Guardians: may only remove an oracle, drop a pending admin transfer or a pending change of the
+//!   admin transfer delay, at once (emergency, outside the admin's timelock)
 //! - Key → address records (sanctions lists, etc.): `set_record` / `get_record`
 //! - Enumeration: `get_all_records` via an on-chain key index
 //! - Admin transfer in two steps, after a delay (3 days initially, changed with `change_admin_transfer_delay`)
@@ -78,7 +79,8 @@ pub struct PendingAdmin {
 pub enum Error {
     Unauthorized = 1,
     EmptyKey = 2,
-    /// `remove_oracle` called by an account that is not a guardian.
+    /// `remove_oracle` called by an account that is not a guardian, or `cancel_admin_transfer` /
+    /// `rollback_admin_transfer_delay` by an account that is neither the admin nor a guardian.
     NotGuardian = 3,
     NoPendingAdmin = 4,
     /// `accept_admin_transfer` before the admin transfer delay has passed.
@@ -141,10 +143,12 @@ impl TrustlineRegistry {
         .publish(&env);
     }
 
-    /// Admin: drop a scheduled change of the admin transfer delay that has not taken effect yet.
-    pub fn rollback_admin_transfer_delay(env: Env) {
-        require_admin(&env);
+    /// Admin or guardian (`caller`): drop a scheduled change of the admin transfer delay that has not
+    /// taken effect yet, at once.
+    pub fn rollback_admin_transfer_delay(env: Env, caller: Address) -> Result<(), Error> {
+        require_admin_or_guardian(&env, &caller)?;
         set_pending_delay(&env, None);
+        Ok(())
     }
 
     pub fn pending_admin(env: Env) -> Option<PendingAdmin> {
@@ -171,9 +175,10 @@ impl TrustlineRegistry {
         .publish(&env);
     }
 
-    /// Admin: drop the pending transfer.
-    pub fn cancel_admin_transfer(env: Env) -> Result<(), Error> {
-        require_admin(&env);
+    /// Admin or guardian (`caller`): drop the pending transfer, at once. Guardians can stop a transfer
+    /// the admin started, during the transfer delay, without going through the admin's timelock.
+    pub fn cancel_admin_transfer(env: Env, caller: Address) -> Result<(), Error> {
+        require_admin_or_guardian(&env, &caller)?;
         let pending = Self::pending_admin(env.clone()).ok_or(Error::NoPendingAdmin)?;
         env.storage().instance().remove(&DataKey::PendingAdmin);
         bump_instance(&env);
@@ -409,6 +414,16 @@ fn set_pending_delay(env: &Env, pending: Option<PendingAdminDelay>) {
 fn require_admin(env: &Env) {
     let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
     admin.require_auth();
+}
+
+/// `caller` signs and is the admin or a guardian.
+fn require_admin_or_guardian(env: &Env, caller: &Address) -> Result<(), Error> {
+    caller.require_auth();
+    let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    if *caller != admin && !TrustlineRegistry::is_guardian(env.clone(), caller.clone()) {
+        return Err(Error::NotGuardian);
+    }
+    Ok(())
 }
 
 fn hash_key(env: &Env, key: &String) -> BytesN<32> {

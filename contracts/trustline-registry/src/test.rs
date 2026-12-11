@@ -110,11 +110,11 @@ fn admin_transfer_waits_for_the_delay_and_the_new_admin() {
 fn admin_transfer_can_be_canceled() {
     let (env, admin, client) = setup();
     assert_eq!(
-        client.try_cancel_admin_transfer(),
+        client.try_cancel_admin_transfer(&admin),
         Err(Ok(Error::NoPendingAdmin))
     );
     client.begin_admin_transfer(&Address::generate(&env));
-    client.cancel_admin_transfer();
+    client.cancel_admin_transfer(&admin);
     assert_eq!(client.pending_admin(), None);
     assert_eq!(client.admin(), admin);
 }
@@ -174,7 +174,7 @@ fn version_is_2() {
 #[test]
 fn admin_transfer_delay_changes_after_a_wait() {
     use soroban_sdk::testutils::Ledger as _;
-    let (env, _admin, client) = setup();
+    let (env, admin, client) = setup();
     let day = 86_400u64;
     let start = env.ledger().timestamp();
     assert_eq!(client.admin_transfer_delay(), 3 * day);
@@ -206,7 +206,7 @@ fn admin_transfer_delay_changes_after_a_wait() {
             effect_after: now + 2 * day,
         })
     );
-    client.rollback_admin_transfer_delay();
+    client.rollback_admin_transfer_delay(&admin);
     assert_eq!(client.pending_admin_transfer_delay(), None);
     assert_eq!(client.admin_transfer_delay(), day);
 
@@ -216,8 +216,77 @@ fn admin_transfer_delay_changes_after_a_wait() {
 
 #[test]
 fn only_the_admin_changes_the_admin_transfer_delay() {
-    let (env, _admin, client) = setup();
+    let (env, admin, client) = setup();
     env.set_auths(&[]);
     assert!(client.try_change_admin_transfer_delay(&0).is_err());
-    assert!(client.try_rollback_admin_transfer_delay().is_err());
+    assert!(client.try_rollback_admin_transfer_delay(&admin).is_err());
+}
+
+#[test]
+fn guardians_cancel_a_pending_admin_transfer_at_once() {
+    use soroban_sdk::testutils::Ledger as _;
+    let (env, admin, client) = setup();
+    let guardian = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    let new_admin = Address::generate(&env);
+    client.grant_guardian(&guardian);
+
+    client.begin_admin_transfer(&new_admin);
+    assert_eq!(
+        client.try_cancel_admin_transfer(&stranger),
+        Err(Ok(Error::NotGuardian))
+    );
+    client.cancel_admin_transfer(&guardian);
+    assert_eq!(client.pending_admin(), None);
+
+    // The new admin can no longer accept, even after the delay
+    env.ledger()
+        .with_mut(|l| l.timestamp += ADMIN_TRANSFER_DELAY_SECS);
+    assert_eq!(
+        client.try_accept_admin_transfer(),
+        Err(Ok(Error::NoPendingAdmin))
+    );
+    assert_eq!(client.admin(), admin);
+
+    // A revoked guardian no longer can
+    client.begin_admin_transfer(&new_admin);
+    client.revoke_guardian(&guardian);
+    assert_eq!(
+        client.try_cancel_admin_transfer(&guardian),
+        Err(Ok(Error::NotGuardian))
+    );
+    assert!(client.pending_admin().is_some());
+}
+
+#[test]
+fn guardians_roll_back_a_pending_delay_change_at_once() {
+    let (env, _admin, client) = setup();
+    let guardian = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    client.grant_guardian(&guardian);
+
+    client.change_admin_transfer_delay(&0);
+    assert!(client.pending_admin_transfer_delay().is_some());
+    assert_eq!(
+        client.try_rollback_admin_transfer_delay(&stranger),
+        Err(Ok(Error::NotGuardian))
+    );
+    client.rollback_admin_transfer_delay(&guardian);
+    assert_eq!(client.pending_admin_transfer_delay(), None);
+    assert_eq!(client.admin_transfer_delay(), ADMIN_TRANSFER_DELAY_SECS);
+}
+
+#[test]
+fn canceling_an_admin_transfer_needs_the_caller_signature() {
+    let (env, _admin, client) = setup();
+    let guardian = Address::generate(&env);
+    client.grant_guardian(&guardian);
+    client.begin_admin_transfer(&Address::generate(&env));
+    client.change_admin_transfer_delay(&0);
+    // No signature from the guardian
+    env.set_auths(&[]);
+    assert!(client.try_cancel_admin_transfer(&guardian).is_err());
+    assert!(client.try_rollback_admin_transfer_delay(&guardian).is_err());
+    assert!(client.pending_admin().is_some());
+    assert!(client.pending_admin_transfer_delay().is_some());
 }

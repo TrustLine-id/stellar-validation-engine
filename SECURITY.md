@@ -39,8 +39,8 @@ specific intent, and lets exactly one call spend it.
 | **Auditor** | Defaults to the admin at `init` | `approve_or_reject_tx` on Pending proofs | `auditor.require_auth()` |
 | **Pauser** | The admin at `init`; others granted by the admin | `pause` (fail-closed emergency stop) | `pauser.require_auth()` **and** `is_pauser(pauser)` |
 | **Oracle** | Trustline backend publisher key | `add_tx` (publish proofs) | `oracle.require_auth()` **and** `registry.is_oracle(oracle)` |
-| **Registry admin** | Deployer key | `add_oracle`, `set_record`, `remove_record`, `grant_guardian` / `revoke_guardian`, `begin_admin_transfer` / `cancel_admin_transfer` (the new admin accepts after the admin transfer delay, 3 days initially), `change_admin_transfer_delay` / `rollback_admin_transfer_delay`. The registry is not upgradeable. | `admin.require_auth()` |
-| **Registry guardian** | The registry admin at deployment; others granted by the admin | `remove_oracle` (at once, emergency only) | `guardian.require_auth()` **and** `is_guardian(guardian)` |
+| **Registry admin** | Deployer key | `add_oracle`, `set_record`, `remove_record`, `grant_guardian` / `revoke_guardian`, `begin_admin_transfer` / `cancel_admin_transfer` (the new admin accepts after the admin transfer delay, 3 days initially), `change_admin_transfer_delay` / `rollback_admin_transfer_delay`. The registry is not upgradeable. | `admin.require_auth()`; `caller.require_auth()` for `cancel_admin_transfer` / `rollback_admin_transfer_delay` |
+| **Registry guardian** | The registry admin at deployment; others granted by the admin | `remove_oracle`, `cancel_admin_transfer`, `rollback_admin_transfer_delay` (at once, emergency only) | `guardian.require_auth()` **and** `is_guardian(guardian)` |
 | **Protocol contract** | The integrator's contract | Consume its own proofs via `require_trustline*` | `protocol.require_auth()` |
 | **Sanctions list owner** | Deployer key | `set_sanction`, `set_owner` | `owner.require_auth()` |
 
@@ -85,7 +85,7 @@ timelock that can only remove an oracle. The README (*Registry admin*) gives the
 | Oracle / publisher | Publish arbitrary proofs, so any intent passes policy. Cannot alter engine configuration. Cannot forge a proof for an intent it does not construct correctly. |
 | VE admin | Disable enforcement entirely via `set_validation_configuration(trustline_enabled = false)`, point the engine at another registry, replace the auditor, upgrade the WASM. This is the highest-value key, hence the recommended Trustline-protected timelock with a multisig as canceller (README, *VE admin*): its actions then need a Trustline proof to be scheduled and are public for the timelock delay before they apply. |
 | Registry admin | Authorize an arbitrary oracle, which is equivalent to publisher compromise, and take over records. Behind the recommended timelock, each of these needs the proposer multisig and is public for at least 48 hours, during which a canceller can veto it. |
-| Registry guardian | Remove oracles: every VE of the network then refuses new proofs until the admin adds an oracle back. Denial of service only; it cannot let anything through. The admin revokes it with `revoke_guardian`. |
+| Registry guardian | Remove oracles: every VE of the network then refuses new proofs until the admin adds an oracle back. Cancel admin transfers and changes of the admin transfer delay, delaying a legitimate one. Denial of service only; it cannot let anything through. The admin revokes it with `revoke_guardian`. |
 | Auditor | Approve or reject Pending proofs. No effect on the auto-approved path. |
 | Pauser | Stop the engine until the admin resumes it: every protected call fails. Denial of service only; it cannot let anything through. The admin revokes it with `revoke_pauser`. |
 
