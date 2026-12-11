@@ -9,7 +9,7 @@ implemented today**, not as intended. Where the current implementation is weaker
 target design, that is stated plainly under [Known limitations](#known-limitations).
 
 Scope: the contracts in this repository (`ve-core`, `validation-engine`,
-`trustline-oracle-ve`, `trustline-registry`, `sanctions-list`) and their interaction with
+`trustline-oracle-ve`, `trustline-registry`, `registry-timelock`, `sanctions-list`) and their interaction with
 the off-chain Trustline backend. The integration crate and example contracts live in
 [stellar-sdk](https://github.com/TrustLine-id/stellar-sdk); the reviewer harness lives in
 [stellar-demo-app](https://github.com/TrustLine-id/stellar-demo-app).
@@ -35,20 +35,25 @@ specific intent, and lets exactly one call spend it.
 
 | Role | Held by | Can do | Authorization |
 |---|---|---|---|
-| **VE admin** | Deployer key | `begin_admin_transfer` / `cancel_admin_transfer` (the new admin accepts after the admin transfer delay, 3 days initially), `change_admin_transfer_delay` / `rollback_admin_transfer_delay`, `set_auditor`, `set_validation_configuration`, `update_validation_registry`, `upgrade`, `grant_pauser` / `revoke_pauser`, `unpause` | `admin.require_auth()` |
+| **VE admin** | The client's deployer at deployment, then its timelock (recommended: stellar-sdk's `trustlined-timelock`) | `begin_admin_transfer` / `cancel_admin_transfer` (the new admin accepts after the admin transfer delay, 3 days initially), `change_admin_transfer_delay` / `rollback_admin_transfer_delay`, `set_auditor`, `set_validation_configuration`, `update_validation_registry`, `upgrade`, `grant_pauser` / `revoke_pauser`, `unpause` | `admin.require_auth()` |
 | **Auditor** | Defaults to the admin at `init` | `approve_or_reject_tx` on Pending proofs | `auditor.require_auth()` |
 | **Pauser** | The admin at `init`; others granted by the admin | `pause` (fail-closed emergency stop) | `pauser.require_auth()` **and** `is_pauser(pauser)` |
-| **Oracle** | Trustline backend publisher key | `add_tx` (publish proofs) | `oracle.require_auth()` **and** `registry.is_oracle(oracle)` |
-| **Registry admin** | Deployer key | `add_oracle`, `set_record`, `remove_record`, `grant_guardian` / `revoke_guardian`, `begin_admin_transfer` / `cancel_admin_transfer` (the new admin accepts after the admin transfer delay, 3 days initially), `change_admin_transfer_delay` / `rollback_admin_transfer_delay`. The registry is not upgradeable. | `admin.require_auth()`; `caller.require_auth()` for `cancel_admin_transfer` / `rollback_admin_transfer_delay` |
-| **Registry guardian** | The registry admin at deployment; others granted by the admin | `remove_oracle`, `cancel_admin_transfer`, `rollback_admin_transfer_delay` (at once, emergency only) | `guardian.require_auth()` **and** `is_guardian(guardian)` |
+| **Oracle** | Trustline backend publisher keys, set at the registry's deployment (`oracles()` lists them) | `add_tx` (publish proofs) | `oracle.require_auth()` **and** `registry.is_oracle(oracle)` |
+| **Registry admin** | The registry's timelock (`registry-timelock`), from deployment: no single key ever holds it | `add_oracle`, `set_record`, `remove_record`, `grant_guardian` / `revoke_guardian`, `begin_admin_transfer` / `cancel_admin_transfer` (the new admin accepts after the admin transfer delay, 3 days initially), `change_admin_transfer_delay` / `rollback_admin_transfer_delay`. The registry is not upgradeable. | `admin.require_auth()`; `caller.require_auth()` for `cancel_admin_transfer` / `rollback_admin_transfer_delay` |
+| **Registry guardian** | Set at deployment; others granted by the admin | `remove_oracle`, `cancel_admin_transfer`, `rollback_admin_transfer_delay` (at once, emergency only) | `guardian.require_auth()` **and** `is_guardian(guardian)` |
+| **Registry timelock proposer** | A multisig account | `schedule` any registry operation, or an operation on the timelock itself (its roles, its delay); `cancel` | `proposer.require_auth()` **and** the role |
+| **Registry timelock canceller** | Accounts set at deployment (e.g. one per team member), and the proposers | `cancel` a scheduled operation (veto) | `canceller.require_auth()` **and** the role |
+| **Registry timelock executor** | Nobody: anyone executes a ready operation | `execute` once the delay has passed | none (the operation must be ready) |
 | **Protocol contract** | The integrator's contract | Consume its own proofs via `require_trustline*` | `protocol.require_auth()` |
 | **Sanctions list owner** | Deployer key | `set_sanction`, `set_owner` | `owner.require_auth()` |
 
 Two properties are worth stating explicitly because they are load-bearing:
 
-- **`init` sets the auditor to the admin.** A production deployment that uses the manual
-  approval path must call `set_auditor` to separate the two roles. Until it does, the admin
-  key can both publish configuration and adjudicate pending proofs.
+- **`init` sets the auditor to the admin, and the admin as the only pauser.** A production
+  deployment that uses the manual approval path must call `set_auditor` to separate the two
+  roles. An admin transfer moves neither role: reassign them before handing the engine over to
+  its timelock (README, *VE admin*), or the deployer key keeps them. `auditor()` and `pausers()`
+  show who holds them.
 - **`require_trustline_adv` calls `protocol.require_auth()`.** Only the protected contract
   itself can consume proofs addressed to it. A third party cannot call the engine directly
   to burn another protocol's proofs, even though intent ids are derivable from public data.
@@ -57,15 +62,14 @@ Two properties are worth stating explicitly because they are load-bearing:
 
 ## Key custody
 
-**Testnet, today.** A single deployer key holds VE admin, auditor, registry admin and
-sanctions list owner. The backend publisher key is a separate account, authorized as an
-oracle in the registry. This is a deliberate simplification for the demonstration stack and
-is **not** the intended production posture.
+**Registry.** `scripts/deploy-testnet.sh` deploys the registry's timelock first, then the
+registry with the timelock as admin, its oracles and its guardians: the deployer key only pays
+and gets no right. On testnet the proposer may be the deployer (the script's default); on
+mainnet the script refuses that, and requires cancellers, guardians and a delay of at least 48
+hours. The backend publisher keys are separate accounts.
 
-**Mainnet, planned.** The production publisher key will be held in managed custody. Admin
-and auditor will be separated onto distinct keys, and admin moved behind a multisig. None
-of this is in place on the testnet stack, and the specific custody arrangement is out of
-scope for this demonstration.
+**Sanctions list.** The reference `sanctions-list` contract is owned by a single key
+(`set_owner` moves it).
 
 **VE instances in production.** The admin of each VE instance should be a Trustline-protected
 timelock (stellar-sdk's `trustlined-timelock`, built on OpenZeppelin's timelock for Soroban):
@@ -74,9 +78,22 @@ delay, and the pausers and the auditor are kept outside the timelock so that the
 (*VE admin*) describes the setup and how to hand an engine over to the timelock after
 onboarding.
 
-**Registry in production.** The registry admin should be a standard timelock (OpenZeppelin's timelock
-controller) with a multisig as proposer and at least 48 hours of delay, and guardians outside the
-timelock that can only remove an oracle. The README (*Registry admin*) gives the setup.
+**The timelock relies on the engine it administers.** A `trustlined-timelock` checks its
+proposers with a Validation Engine, often the one it administers. If that engine cannot validate
+proofs (paused, its oracle removed, a proposer locked out), operations that need a proof cannot
+be scheduled. Its escape delay (recommended: 7 days) lets proposers schedule any operation
+without a proof, under the cancellers' veto, so the engine can always be repaired. `revoke_pauser`
+and `unpause` are configured without a proof for the same reason (README, *Incident response*).
+
+**Registry in production.** The registry admin is a standard timelock (OpenZeppelin's timelock
+controller) with a multisig as proposer and at least 48 hours of delay. Guardians, outside the
+timelock, act at once but can only remove an oracle or stop a pending admin transfer or delay
+change. The README (*Registry admin*) gives the setup.
+
+**Registry changes reach every engine.** Every engine of the network reads `is_oracle` from the
+registry. A change is public on the registry's timelock for its whole delay before it applies;
+clients who do not accept it pause their engine and move it to another registry
+(`update_validation_registry`), see README, *Incident response*.
 
 **What a compromised key can do:**
 
@@ -84,10 +101,13 @@ timelock that can only remove an oracle. The README (*Registry admin*) gives the
 |---|---|
 | Oracle / publisher | Publish arbitrary proofs, so any intent passes policy. Cannot alter engine configuration. Cannot forge a proof for an intent it does not construct correctly. |
 | VE admin | Disable enforcement entirely via `set_validation_configuration(trustline_enabled = false)`, point the engine at another registry, replace the auditor, upgrade the WASM. This is the highest-value key, hence the recommended Trustline-protected timelock with a multisig as canceller (README, *VE admin*): its actions then need a Trustline proof to be scheduled and are public for the timelock delay before they apply. |
-| Registry admin | Authorize an arbitrary oracle, which is equivalent to publisher compromise, and take over records. Behind the recommended timelock, each of these needs the proposer multisig and is public for at least 48 hours, during which a canceller can veto it. |
+| Registry admin | Authorize an arbitrary oracle, which is equivalent to publisher compromise, and take over records. The admin is the registry's timelock: each of these needs the proposer multisig and is public for at least 48 hours, during which a canceller can veto it. |
+| Registry timelock proposer (multisig) | Schedule any registry change, or a change of the timelock itself. Nothing applies before the delay, and any canceller can veto it. |
+| Registry timelock canceller | Cancel scheduled operations: it can delay a legitimate change, not make one. Its role is revoked through the timelock. |
+| VE timelock proposer | Schedule changes of the engine. Each needs a Trustline proof, unless it waits for the escape delay (7 days recommended) or is configured without one (`unpause`, `revoke_pauser`, `accept_admin_transfer`); all are public for their delay and the cancellers can veto them. |
 | Registry guardian | Remove oracles: every VE of the network then refuses new proofs until the admin adds an oracle back. Cancel admin transfers and changes of the admin transfer delay, delaying a legitimate one. Denial of service only; it cannot let anything through. The admin revokes it with `revoke_guardian`. |
 | Auditor | Approve or reject Pending proofs. No effect on the auto-approved path. |
-| Pauser | Stop the engine until the admin resumes it: every protected call fails. Denial of service only; it cannot let anything through. The admin revokes it with `revoke_pauser`. |
+| Pauser | Stop the engine until the admin resumes it: every protected call fails, and it can pause again after every `unpause`. Denial of service only; it cannot let anything through. The admin revokes it with `revoke_pauser`, before resuming (README, *Incident response*). |
 
 ---
 
@@ -170,13 +190,21 @@ compromised or misbehaving privileged key, or affect only the manual approval pa
    prefix, so `("pay", b"_nativeX")` and `("pay_native", b"X")` produce identical bytes. No
    shipped contract is affected, since `pay_native` and `pay_tokens` do not prefix-collide
    and the firewall always uses the literal `forward`. Integrators whose protected methods
-   have names where one is a prefix of another should be aware. Length-prefixing is tracked
-   as a breaking change for the next SDK minor.
+   have names where one is a prefix of another should be aware. Length-prefixing changes every
+   intent id, on-chain and in the backend at once: it is tracked as a breaking change and not
+   in `trustline-sdk` 0.3.0.
 
-8. **Storage rent is not actively managed.** Registry oracle entries and firewall operator
-   entries are bumped on write but not on read, so an entry that is never rewritten can be
-   archived after its TTL. A production deployment needs a TTL extension job. See
+8. **Storage rent is not actively managed.** Registry records and firewall operator entries are
+   bumped on write but not on read, so an entry that is never rewritten can be archived after
+   its TTL. A production deployment needs a TTL extension job. See
    [Storage and rent](#storage-and-rent).
+
+9. **`renounce_role` on a timelock is immediate.** OpenZeppelin's access control lets any role
+   holder give up its role at once, with only its own signature. If the last proposer of a
+   timelock renounces, nothing can be scheduled on it anymore: the registry then keeps its
+   oracles and guardians but can no longer change (guardians still act), and an engine stays
+   on its configuration. Keep the proposer a multisig, never call `renounce_role` on it, and
+   watch the timelocks' role events.
 
 ---
 
@@ -187,11 +215,14 @@ extend.
 
 - **Proofs** live in temporary storage, are extended at publication and self-evict. This is
   correct and needs no maintenance.
-- **Instance state** (admin, registry, auditor, configuration) is bumped on most write paths.
-- **Registry oracle entries and records** are bumped when written.
+- **Instance state** (admin, registry, auditor, configuration; the registry's oracles and
+  guardians) is bumped on most write paths.
+- **Registry records** are bumped when written.
+- **Timelocks** keep each scheduled operation in persistent storage: it must stay alive for the
+  whole delay, and their instances like any other.
 
-Any long-lived deployment needs a scheduled job that extends the TTL of registry state and
-contract instances. This is not implemented in this repository.
+Any long-lived deployment needs a scheduled job that extends the TTL of registry state,
+scheduled operations and contract instances. This is not implemented in this repository.
 
 This applies to test deployments as well as production ones. A contract instance whose TTL
 lapses is archived and its entrypoints stop resolving until the entry is restored, so a

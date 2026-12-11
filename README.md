@@ -220,7 +220,9 @@ oracle disabled:
 
 Pausers are a dedicated role, distinct from the admin. The
 admin is the first pauser at `init`; the admin grants and revokes others. Only the admin can
-`unpause`, so that resuming goes through the admin's timelock when there is one. Events:
+`unpause`, so that resuming goes through the admin's timelock when there is one. Admin functions
+keep working while the engine is paused, so `revoke_pauser` can run before `unpause` (see
+[Incident response](#incident-response)). Events:
 `["cfg", "pauser"]` (`account`, `enabled`), `["cfg", "pause"]` (`pauser`), `["cfg", "unpause"]`
 (`admin`). The pause survives `upgrade`.
 
@@ -291,13 +293,21 @@ Recommended per-operation configuration of the timelock for the engine:
 | Engine operation | Delay | Trustline proof to schedule |
 |---|---|---|
 | `upgrade`, `set_validation_configuration`, `update_validation_registry`, `set_auditor`, `begin_admin_transfer`, `change_admin_transfer_delay` | long (the timelock's default) | yes |
-| `grant_pauser`, `revoke_pauser`, `rollback_admin_transfer_delay` | default | yes |
+| `grant_pauser`, `rollback_admin_transfer_delay` | default | yes |
+| `revoke_pauser` | default | **no**: it must be possible while the engine is paused (see [Incident response](#incident-response)) |
 | `accept_admin_transfer` | default | **no**: it only completes a transfer the current admin started |
 | `unpause` | short | **no**: while the engine is paused it rejects every proof, so resuming must not need one |
 | `pause` | not through the timelock | no (pausers only) |
 
-Operations on the timelock itself (its roles, delays and configuration) always need a Trustline
-proof and at least its default delay.
+Operations on the timelock itself (its roles, delays and configuration) need a Trustline proof and
+at least its default delay. Any operation scheduled with at least the timelock's **escape delay**
+(recommended: 7 days) needs no proof: the timelock relies on a Validation Engine, often the one it
+administers, and can thus still repair it if that engine cannot validate proofs. Cancellers can veto
+it like any other operation.
+
+The timelock is itself a protected contract: register it, with the function `schedule` (value 0)
+and a policy for its proposers, on [onboarding.trustline.id](https://onboarding.trustline.id),
+which does this for you if you wish.
 
 On Soroban:
 
@@ -314,18 +324,38 @@ service), and the auditor role (`set_auditor`) to whoever reviews pending proofs
 
 **Onboarding:** to simplify Trustline integration, the multisig and the timelock do **not** need
 to be in place at deployment. Deploy the engine with the deployer as `admin`, configure it, then
-hand it over to the timelock:
+hand it over to the timelock. `init` also makes the deployer the auditor and the only pauser, and
+an admin transfer moves neither role: reassign them first, while the deployer can still do it at
+once.
 
-1. The deployer calls `begin_admin_transfer(<timelock>)`.
-2. A proposer schedules, on the timelock, the call `accept_admin_transfer()` on the engine
+1. The deployer calls `grant_pauser(<pauser>)`, `revoke_pauser(<deployer>)` and, if the engine uses
+   the manual approval path, `set_auditor(<auditor>)`. Check `pausers()` and `auditor()`.
+2. The deployer calls `begin_admin_transfer(<timelock>)`.
+3. A proposer schedules, on the timelock, the call `accept_admin_transfer()` on the engine
    (`schedule(<engine>, "accept_admin_transfer", [], …)`, no Trustline proof needed). Schedule it while the admin transfer delay runs, so
    that both delays elapse together.
-3. Once both delays have passed, an executor calls `execute(...)` on the timelock. Check that
+4. Once both delays have passed, an executor calls `execute(...)` on the timelock. Check that
    `admin()` returns the timelock and `pending_admin()` returns nothing.
 
 Plan that migration promptly: until it completes, the deployer retains full control over
 upgrades and configuration. Alternatively, pass the timelock as `admin` to the constructor; every
 configuration change then goes through the timelock from the start.
+
+### Incident response
+
+- **A pauser keeps the engine paused.** `pause` is immediate, and a compromised pauser can pause
+  again after every `unpause`. While the engine is paused it rejects every proof, which is why
+  `revoke_pauser` and `unpause` are configured without one in the timelock: schedule
+  `revoke_pauser(<pauser>)`, then `unpause` with the `revoke_pauser` operation as `predecessor`,
+  so that the engine resumes only once the pauser is gone. Admin functions keep working while the
+  engine is paused.
+- **The registry changes.** Every engine of the network reads `is_oracle` from the Trustline
+  registry, whose changes wait on its own timelock (at least 48 hours) and can be watched. If a
+  change is not acceptable, pause your engine (pausers act at once), then move it to another
+  registry with `update_validation_registry`, through the escape delay if the engine can no longer
+  validate proofs.
+- **The engine cannot validate proofs** (oracle removed, proposers locked out of Trustline):
+  schedule the repair with the timelock's escape delay.
 
 ## Registry admin
 
