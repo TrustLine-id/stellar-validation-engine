@@ -32,7 +32,7 @@ contracts/
   trustline-oracle-ve/  # Production VE (hardcoded VALIDATION_REGISTRY in WASM)
   sanctions-list/       # Reference sanctions list (is_sanctioned)
 scripts/
-  deploy-testnet.sh      # Deploy registry + patch VALIDATION_REGISTRY (Trustline core)
+  deploy-testnet.sh      # Deploy registry + its timelock, patch VALIDATION_REGISTRY (Trustline core)
   check-wasm-hashes.sh   # Verify release WASM digests vs wasm-hashes.txt
   record-wasm-hashes.sh  # Rebuild and refresh wasm-hashes.txt
 versions.env             # pinned Rust + Stellar CLI (shared with CI)
@@ -323,7 +323,8 @@ configuration change then goes through the timelock from the start.
 The registry is shared by every VE of the network: `is_oracle` decides whose proofs they all
 accept. It is **not upgradeable**, and its admin should be a
 standard timelock whose proposer is a multisig: [`registry-timelock`](#registry-timelock),
-OpenZeppelin's timelock controller for Soroban.
+OpenZeppelin's timelock controller for Soroban. [`scripts/deploy-testnet.sh`](#trustline-core--scriptsdeploy-testnetsh)
+deploys it and starts the hand-over.
 
 | Registry operation | Who | Delay |
 |---|---|---|
@@ -430,15 +431,35 @@ cargo test -p registry-timelock
 
 #### Trustline core — `scripts/deploy-testnet.sh`
 
-Deploys `TrustlineRegistry`, authorizes the backend oracle (`add_oracle`), patches
-`VALIDATION_REGISTRY` (commit this), **uploads** (does not deploy) `trustline-oracle-ve`,
-and appends an entry to [`deployments.json`](deployments.json).
+Every step is commented in the script. It checks every address before sending anything, then,
+in one run:
+
+1. deploys `TrustlineRegistry` (the deployer as admin and first guardian), authorizes the backend
+   oracle (`add_oracle`) and adds the guardians (`GUARDIANS`);
+2. patches `VALIDATION_REGISTRY` (commit this) and **uploads** (does not deploy) `trustline-oracle-ve`;
+3. deploys the registry's timelock, [`registry-timelock`](#registry-timelock), administering itself:
+   proposers `TIMELOCK_PROPOSERS` (a multisig in production), extra cancellers
+   `TIMELOCK_CANCELLERS`, executors `TIMELOCK_EXECUTORS` (anyone by default), one delay
+   `TIMELOCK_DELAY` (34560 ledgers, about 2 days, by default);
+4. starts handing the registry over to the timelock (`begin_admin_transfer`);
+5. schedules, through the timelock, `accept_admin_transfer` on the registry. If the deployer is not
+   a proposer, it prints the call for the proposer multisig;
+6. appends an entry to [`deployments.json`](deployments.json), with the timelock.
+
+After the admin transfer delay (3 days), anyone executes the operation with the `execute` command
+the script prints; the timelock then administers the registry. The deployer's guardian right is
+then revoked through the timelock (`revoke_guardian`).
 
 ```bash
-export STELLAR_ACCOUNT=alice   # funded CLI identity = registry admin
+export STELLAR_ACCOUNT=alice   # funded CLI identity = registry admin until the hand-over
 # Optional:
 # export STELLAR_NETWORK=testnet
 # export BACKEND_ORACLE=G…
+# export GUARDIANS=G…,G…
+# export TIMELOCK_PROPOSERS=G…       # default: the deployer
+# export TIMELOCK_CANCELLERS=G…      # default: none
+# export TIMELOCK_EXECUTORS=G…       # default: none, anyone executes
+# export TIMELOCK_DELAY=34560        # ledgers
 
 ./scripts/deploy-testnet.sh
 ```
