@@ -292,11 +292,19 @@
                         ]
                       },
                       "val": {
+                        "vec": []
+                      }
+                    },
+                    {
+                      "key": {
                         "vec": [
                           {
-                            "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"
+                            "symbol": "Oracles"
                           }
                         ]
+                      },
+                      "val": {
+                        "vec": []
                       }
                     },
                     {

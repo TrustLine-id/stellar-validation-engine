@@ -1,4 +1,5 @@
-//! The timelock as admin of the Trustline registry, as `scripts/deploy-testnet.sh` sets it up.
+//! The timelock as admin of the Trustline registry from its deployment, as `scripts/deploy-testnet.sh`
+//! sets it up.
 extern crate std;
 
 use soroban_sdk::{
@@ -23,6 +24,22 @@ struct Setup<'a> {
     timelock: TimelockControllerClient<'a>,
 }
 
+/// Proposer multisig, a canceller multisig, no executors (anyone executes), no external admin.
+fn deploy_timelock<'a>(e: &Env, multisig: &Address, veto: &Address) -> TimelockControllerClient<'a> {
+    let id = e.register(
+        TimelockController,
+        (
+            DELAY,
+            vec![e, multisig.clone()],
+            Vec::<Address>::new(e),
+            vec![e, veto.clone()],
+            None::<Address>,
+        ),
+    );
+    TimelockControllerClient::new(e, &id)
+}
+
+/// The timelock first, then the registry with the timelock as admin from the start.
 fn setup() -> Setup<'static> {
     let e = Env::default();
     e.mock_all_auths();
@@ -36,23 +53,12 @@ fn setup() -> Setup<'static> {
     let deployer = Address::generate(&e);
     let multisig = Address::generate(&e);
     let veto = Address::generate(&e);
+    let timelock = deploy_timelock(&e, &multisig, &veto);
 
-    let registry_id = e.register(TrustlineRegistry, (deployer.clone(),));
+    let oracles = vec![&e, Address::generate(&e), Address::generate(&e)];
+    let guardians = vec![&e, Address::generate(&e)];
+    let registry_id = e.register(TrustlineRegistry, (timelock.address.clone(), oracles, guardians));
     let registry = TrustlineRegistryClient::new(&e, &registry_id);
-    registry.add_oracle(&Address::generate(&e));
-
-    // Proposer multisig, a canceller multisig, no executors (anyone executes), no external admin
-    let timelock_id = e.register(
-        TimelockController,
-        (
-            DELAY,
-            vec![&e, multisig.clone()],
-            Vec::<Address>::new(&e),
-            vec![&e, veto.clone()],
-            None::<Address>,
-        ),
-    );
-    let timelock = TimelockControllerClient::new(&e, &timelock_id);
 
     Setup { e, deployer, multisig, veto, registry, timelock }
 }
@@ -68,75 +74,45 @@ fn advance(e: &Env, ledgers: u32) {
     });
 }
 
-/// Delay of the acceptance: the admin transfer delay in ledgers, plus a margin.
+/// Delay of an acceptance: the admin transfer delay in ledgers, plus a margin.
 fn accept_delay() -> u32 {
     let ledgers = ADMIN_TRANSFER_DELAY_SECS.div_ceil(LEDGER_SECS) as u32 + 120;
     ledgers.max(DELAY)
 }
 
-fn hand_over(s: &Setup) {
-    let e = &s.e;
-    let accept = Symbol::new(e, "accept_admin_transfer");
-    s.registry.begin_admin_transfer(&s.timelock.address);
-    s.timelock.schedule(
-        &s.registry.address,
-        &accept,
-        &Vec::new(e),
-        &zero(e),
-        &zero(e),
-        &accept_delay(),
-        &s.multisig,
-    );
-
-    // Not before the delay
-    advance(e, accept_delay() - 1);
-    assert!(s
-        .timelock
-        .try_execute(&s.registry.address, &accept, &Vec::new(e), &zero(e), &zero(e), &None)
-        .is_err());
-
-    // Then anyone executes it
-    advance(e, 1);
-    s.timelock.execute(&s.registry.address, &accept, &Vec::new(e), &zero(e), &zero(e), &None);
-    assert_eq!(s.registry.admin(), s.timelock.address);
-    assert_eq!(s.registry.pending_admin(), None);
-}
-
 #[test]
-fn takes_over_the_registry_after_the_admin_transfer_delay() {
+fn administers_the_registry_from_its_deployment() {
     let s = setup();
     assert!(s.timelock.has_role(&s.veto, &symbol_short!("canceller")).is_some());
     assert!(s.timelock.has_role(&s.veto, &symbol_short!("proposer")).is_none());
     assert_eq!(s.timelock.get_admin(), Some(s.timelock.address.clone()));
-
-    hand_over(&s);
+    assert_eq!(s.registry.admin(), s.timelock.address);
+    assert_eq!(s.registry.pending_admin(), None);
+    assert_eq!(s.registry.oracles().len(), 2);
+    assert!(!s.registry.is_guardian(&s.deployer));
 }
 
 #[test]
 fn changes_the_registry_only_after_its_delay_and_lets_a_canceller_veto() {
     let s = setup();
     let e = &s.e;
-    hand_over(&s);
-
-    // The deployer gives up its guardian right, through the timelock
-    let revoke = Symbol::new(e, "revoke_guardian");
-    let args: Vec<Val> = vec![e, s.deployer.into_val(e)];
-    s.timelock.schedule(
-        &s.registry.address,
-        &revoke,
-        &args,
-        &zero(e),
-        &zero(e),
-        &DELAY,
-        &s.multisig,
-    );
-    advance(e, DELAY);
-    s.timelock.execute(&s.registry.address, &revoke, &args, &zero(e), &zero(e), &None);
-    assert!(!s.registry.is_guardian(&s.deployer));
-
-    // A new oracle is public for the whole delay, and the canceller vetoes it
-    let rogue = Address::generate(e);
     let add = Symbol::new(e, "add_oracle");
+
+    // A new oracle waits for the whole delay, then anyone executes it
+    let oracle = Address::generate(e);
+    let args: Vec<Val> = vec![e, oracle.into_val(e)];
+    s.timelock.schedule(&s.registry.address, &add, &args, &zero(e), &zero(e), &DELAY, &s.multisig);
+    advance(e, DELAY - 1);
+    assert!(s
+        .timelock
+        .try_execute(&s.registry.address, &add, &args, &zero(e), &zero(e), &None)
+        .is_err());
+    advance(e, 1);
+    s.timelock.execute(&s.registry.address, &add, &args, &zero(e), &zero(e), &None);
+    assert!(s.registry.is_oracle(&oracle));
+
+    // A rogue oracle is public for the whole delay, and the canceller vetoes it
+    let rogue = Address::generate(e);
     let args: Vec<Val> = vec![e, rogue.into_val(e)];
     let id = s.timelock.schedule(
         &s.registry.address,
@@ -154,6 +130,38 @@ fn changes_the_registry_only_after_its_delay_and_lets_a_canceller_veto() {
         .try_execute(&s.registry.address, &add, &args, &zero(e), &zero(e), &None)
         .is_err());
     assert!(!s.registry.is_oracle(&rogue));
+}
+
+#[test]
+fn hands_the_registry_over_to_another_timelock_in_two_steps() {
+    let s = setup();
+    let e = &s.e;
+    let next = deploy_timelock(e, &s.multisig, &s.veto);
+
+    let begin = Symbol::new(e, "begin_admin_transfer");
+    let args: Vec<Val> = vec![e, next.address.into_val(e)];
+    s.timelock.schedule(&s.registry.address, &begin, &args, &zero(e), &zero(e), &DELAY, &s.multisig);
+    advance(e, DELAY);
+    s.timelock.execute(&s.registry.address, &begin, &args, &zero(e), &zero(e), &None);
+
+    let accept = Symbol::new(e, "accept_admin_transfer");
+    next.schedule(
+        &s.registry.address,
+        &accept,
+        &Vec::new(e),
+        &zero(e),
+        &zero(e),
+        &accept_delay(),
+        &s.multisig,
+    );
+    advance(e, accept_delay() - 1);
+    assert!(next
+        .try_execute(&s.registry.address, &accept, &Vec::new(e), &zero(e), &zero(e), &None)
+        .is_err());
+    advance(e, 1);
+    next.execute(&s.registry.address, &accept, &Vec::new(e), &zero(e), &zero(e), &None);
+    assert_eq!(s.registry.admin(), next.address);
+    assert_eq!(s.registry.pending_admin(), None);
 }
 
 #[test]
@@ -181,11 +189,10 @@ fn refuses_a_shorter_delay_and_a_proposal_from_the_canceller() {
 }
 
 #[test]
-fn leaves_the_deployer_without_rights_on_the_registry_once_handed_over() {
+fn the_deployer_never_has_rights_on_the_registry() {
     let s = setup();
-    hand_over(&s);
 
-    // Only the deployer signs now: the registry wants the timelock
+    // Only the deployer signs: the registry wants the timelock
     let e = &s.e;
     e.set_auths(&[]);
     let oracle = Address::generate(e);

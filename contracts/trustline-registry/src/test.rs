@@ -4,28 +4,58 @@ extern crate std;
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Trustline Digital Asset Ltd.
 use super::*;
-use soroban_sdk::{testutils::Address as _, Address, Env, String};
+use soroban_sdk::{testutils::Address as _, vec, Address, Env, String};
 
 fn setup() -> (Env, Address, TrustlineRegistryClient<'static>) {
     let env = Env::default();
     env.mock_all_auths();
     let admin = Address::generate(&env);
-    let id = env.register(TrustlineRegistry, (&admin,));
+    let none = Vec::<Address>::new(&env);
+    let id = env.register(TrustlineRegistry, (&admin, none.clone(), none));
     let client = TrustlineRegistryClient::new(&env, &id);
     (env, admin, client)
 }
 
 #[test]
+fn constructor_sets_the_admin_oracles_and_guardians() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    let (oracle, second) = (Address::generate(&env), Address::generate(&env));
+    let (alice, bob) = (Address::generate(&env), Address::generate(&env));
+    let id = env.register(
+        TrustlineRegistry,
+        (
+            &admin,
+            vec![&env, oracle.clone(), second.clone()],
+            vec![&env, alice.clone(), bob.clone()],
+        ),
+    );
+    let client = TrustlineRegistryClient::new(&env, &id);
+    assert_eq!(client.admin(), admin);
+    assert_eq!(client.pending_admin(), None);
+    assert_eq!(client.oracles(), vec![&env, oracle.clone(), second.clone()]);
+    assert!(client.is_oracle(&oracle) && client.is_oracle(&second));
+    assert_eq!(client.guardians(), vec![&env, alice, bob]);
+    // The admin is not a guardian unless listed
+    assert!(!client.is_guardian(&admin));
+}
+
+#[test]
 fn oracle_add_and_remove() {
-    let (env, admin, client) = setup();
-    let oracle = Address::generate(&env);
+    let (env, _admin, client) = setup();
+    let (oracle, other) = (Address::generate(&env), Address::generate(&env));
+    let guardian = Address::generate(&env);
+    client.grant_guardian(&guardian);
     assert!(!client.is_oracle(&oracle));
     client.add_oracle(&oracle);
+    client.add_oracle(&other);
+    // Adding twice keeps one entry
+    client.add_oracle(&oracle);
     assert!(client.is_oracle(&oracle));
-    // The admin is the first guardian
-    assert_eq!(client.guardians(), soroban_sdk::vec![&env, admin.clone()]);
-    client.remove_oracle(&admin, &oracle);
+    assert_eq!(client.oracles(), vec![&env, oracle.clone(), other.clone()]);
+    client.remove_oracle(&guardian, &oracle);
     assert!(!client.is_oracle(&oracle));
+    assert_eq!(client.oracles(), vec![&env, other]);
 }
 
 #[test]
@@ -61,7 +91,11 @@ fn removing_an_oracle_needs_the_guardian_signature() {
     let env = Env::default();
     let admin = Address::generate(&env);
     let oracle = Address::generate(&env);
-    let id = env.register(TrustlineRegistry, (&admin,));
+    let guardian = Address::generate(&env);
+    let id = env.register(
+        TrustlineRegistry,
+        (&admin, Vec::<Address>::new(&env), vec![&env, guardian.clone()]),
+    );
     let client = TrustlineRegistryClient::new(&env, &id);
     client
         .mock_auths(&[MockAuth {
@@ -74,15 +108,15 @@ fn removing_an_oracle_needs_the_guardian_signature() {
             },
         }])
         .add_oracle(&oracle);
-    // No signature from the guardian (the admin)
-    assert!(client.try_remove_oracle(&admin, &oracle).is_err());
+    // No signature from the guardian
+    assert!(client.try_remove_oracle(&guardian, &oracle).is_err());
     assert!(client.is_oracle(&oracle));
 }
 
 #[test]
 fn admin_transfer_waits_for_the_delay_and_the_new_admin() {
     use soroban_sdk::testutils::Ledger as _;
-    let (env, admin, client) = setup();
+    let (env, _admin, client) = setup();
     let new_admin = Address::generate(&env);
 
     assert_eq!(
@@ -102,8 +136,6 @@ fn admin_transfer_waits_for_the_delay_and_the_new_admin() {
     client.accept_admin_transfer();
     assert_eq!(client.admin(), new_admin);
     assert_eq!(client.pending_admin(), None);
-    // The old admin keeps the guardian right until the new admin revokes it
-    assert!(client.is_guardian(&admin));
 }
 
 #[test]
@@ -166,9 +198,9 @@ fn get_all_records_lists_live_keys_only() {
 }
 
 #[test]
-fn version_is_2() {
+fn version_is_3() {
     let (_env, _admin, client) = setup();
-    assert_eq!(client.version(), 2);
+    assert_eq!(client.version(), 3);
 }
 
 #[test]

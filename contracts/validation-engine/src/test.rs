@@ -25,9 +25,11 @@ fn setup() -> (
     let oracle = Address::generate(&env);
     let protocol = Address::generate(&env);
 
-    let registry_id = env.register(TrustlineRegistry, (&admin,));
-    let registry = trustline_registry::TrustlineRegistryClient::new(&env, &registry_id);
-    registry.add_oracle(&oracle);
+    let no_guardians = Vec::<Address>::new(&env);
+    let registry_id = env.register(
+        TrustlineRegistry,
+        (&admin, Vec::from_array(&env, [oracle.clone()]), no_guardians),
+    );
 
     let ve_id = env.register(
         ValidationEngine,
@@ -775,8 +777,14 @@ fn admin_moves_the_engine_to_another_registry() {
     let (env, admin, oracle, protocol, client) = setup();
     let old_registry = client.registry();
     let new_oracle = Address::generate(&env);
-    let new_registry = env.register(TrustlineRegistry, (&admin,));
-    trustline_registry::TrustlineRegistryClient::new(&env, &new_registry).add_oracle(&new_oracle);
+    let new_registry = env.register(
+        TrustlineRegistry,
+        (
+            &admin,
+            Vec::from_array(&env, [new_oracle.clone()]),
+            Vec::<Address>::new(&env),
+        ),
+    );
     let policy = BytesN::from_array(&env, &[3u8; 32]);
     let sender = Address::generate(&env);
     let id_for = |data: &[u8]| {
@@ -817,7 +825,8 @@ fn admin_moves_the_engine_to_another_registry() {
 #[test]
 fn only_the_admin_changes_the_registry() {
     let (env, admin, _oracle, _protocol, client) = setup();
-    let other = env.register(TrustlineRegistry, (&admin,));
+    let none = Vec::<Address>::new(&env);
+    let other = env.register(TrustlineRegistry, (&admin, none.clone(), none));
     let before = client.registry();
     env.set_auths(&[]);
     assert!(client.try_update_validation_registry(&other).is_err());

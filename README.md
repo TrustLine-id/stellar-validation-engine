@@ -76,12 +76,13 @@ Trustline-controlled registry (`TrustlineRegistry` contract):
 
 | Method | Role |
 |--------|------|
-| `add_oracle(oracle)` / `remove_oracle(guardian, oracle)` / `is_oracle` | Oracle publishing allowlist (removal by guardians, at once) |
+| `add_oracle(oracle)` / `remove_oracle(guardian, oracle)` / `is_oracle` / `oracles()` | Oracle publishing allowlist (removal by guardians, at once), listable |
 | `set_record(key, addr)` / `get_record(key)` | Key → address (keccak256 of UTF-8 key) |
 | `get_all_records()` | Enumerate live records |
 | `remove_record(key)` | Clear a record (key stays indexed; filtered from listing) |
 
-Not upgradeable (see [Registry admin](#registry-admin)).
+Constructor: `(admin, oracles, guardians)`: deployed with its timelock as admin, its first oracles and
+its guardians. Not upgradeable (see [Registry admin](#registry-admin)).
 
 ### registry-timelock
 
@@ -92,7 +93,7 @@ cancellers in the constructor. Constructor: `(min_delay, proposers, executors, c
 delays in ledgers. Proposers schedule (`schedule`) and cancel, cancellers only cancel (`cancel`),
 executors execute (`execute`; anyone when there are none). With `admin = None`, the timelock
 administers itself: its own roles and `update_delay` also go through its delay. Its tests run the
-hand-over of the registry.
+registry under the timelock, and its move to another timelock.
 
 ### validation-engine
 
@@ -226,9 +227,10 @@ admin is the first pauser at `init`; the admin grants and revokes others. Only t
 
 | Function | Signature | Auth |
 |---|---|---|
+| `__constructor` | `(admin: Address, oracles: Vec<Address>, guardians: Vec<Address>)` | deployment |
 | `add_oracle` | `(oracle: Address)` | `admin` |
 | `remove_oracle` | `(guardian: Address, oracle: Address) -> Result<(), Error>` | `guardian`, and `is_guardian(guardian)` |
-| `is_oracle` | `(oracle: Address) -> bool` | none |
+| `is_oracle` / `oracles` | `(oracle: Address) -> bool` / `() -> Vec<Address>` | none |
 | `guardians` / `is_guardian` | `() -> Vec<Address>` / `(account: Address) -> bool` | none |
 | `grant_guardian` / `revoke_guardian` | `(account: Address)` | `admin` |
 | `set_record` | `(key: String, addr: Address) -> Result<(), Error>` | `admin` |
@@ -241,7 +243,7 @@ admin is the first pauser at `init`; the admin grants and revokes others. Only t
 | `change_admin_transfer_delay` | `(new_delay: u64)` | `admin`; same rules as the VE |
 | `rollback_admin_transfer_delay` | `(caller: Address) -> Result<(), Error>` | `caller`, the admin or a guardian, at once |
 | `admin` / `pending_admin` / `admin_transfer_delay` / `pending_admin_transfer_delay` | views | none |
-| `version` | `() -> u32` (2) | none |
+| `version` | `() -> u32` (3) | none |
 
 Events: `["reg", "oracle"]` (`oracle`, `approved`), `["reg", "guardian"]` (`account`, `enabled`),
 `["reg", "record"]`, `["reg", "rm"]`, `["reg", "adm_start"]`, `["reg", "adm_cancel"]`,
@@ -327,31 +329,32 @@ configuration change then goes through the timelock from the start.
 ## Registry admin
 
 The registry is shared by every VE of the network: `is_oracle` decides whose proofs they all
-accept. It is **not upgradeable**, and its admin should be a
-standard timelock whose proposer is a multisig: [`registry-timelock`](#registry-timelock),
-OpenZeppelin's timelock controller for Soroban. [`scripts/deploy-testnet.sh`](#trustline-core--scriptsdeploy-testnetsh)
-deploys it and starts the hand-over.
+accept. It is **not upgradeable**, and its admin is a standard timelock whose proposer is a
+multisig: [`registry-timelock`](#registry-timelock), OpenZeppelin's timelock controller for
+Soroban. [`scripts/deploy-testnet.sh`](#trustline-core--scriptsdeploy-testnetsh) deploys the
+timelock first, then the registry with the timelock as admin, its oracles and its guardians: no
+single key ever administers the registry, not even during the deployment.
 
 | Registry operation | Who | Delay |
 |---|---|---|
 | `add_oracle`, `set_record`, `remove_record`, `grant_guardian`, `revoke_guardian`, `begin_admin_transfer`, `change_admin_transfer_delay` | the timelock: the proposer multisig schedules, a canceller can veto, anyone executes | the timelock's delay (at least 48 hours) |
-| `accept_admin_transfer` | the timelock, when it receives the admin role | the timelock's delay, after the admin transfer delay |
+| `accept_admin_transfer` | the next admin (e.g. a new timelock), when the registry moves to it | its own delay, after the admin transfer delay |
 | `cancel_admin_transfer`, `rollback_admin_transfer_delay` | guardians at once, or the timelock | at once (guardians) |
 | `remove_oracle` | guardians, not through the timelock | at once |
 
 Recommended setup: a multisig account as proposer, a second multisig or the team members'
 accounts as cancellers, no executors (anyone executes a ready operation), no external admin (the
 timelock administers itself), and monitoring of the registry's and the timelock's events.
+`oracles()` lists the trusted oracles.
 
 **Guardians** remove an oracle, drop a pending admin transfer (`cancel_admin_transfer`) or a
 pending change of the admin transfer delay (`rollback_admin_transfer_delay`) at once, without delay
 and without Trustline: these are defensive, emergency-only actions, and they cannot grant anything.
 Once the timelock has executed a transfer, its cancellers can no longer stop it: during the
 transfer delay (3 days initially), a guardian still can. A guardian can only delay a legitimate
-transfer, until the admin revokes its right. The admin is the first guardian; grant the
-right to whoever must be able to react at once (and revoke the deployer's once the admin has moved
-to the timelock: it keeps the right after the transfer). Removing an oracle is not retroactive:
-proofs it already published stay valid until they expire.
+transfer, until the admin revokes its right. Guardians are set at deployment (`GUARDIANS`); the
+admin is not one unless listed, and the timelock grants or revokes others. Removing an oracle is
+not retroactive: proofs it already published stay valid until they expire.
 
 ## Error codes
 
@@ -445,30 +448,28 @@ cargo test -p registry-timelock
 Every step is commented in the script. It checks every address before sending anything, then,
 in one run:
 
-1. deploys `TrustlineRegistry` (the deployer as admin and first guardian), authorizes the backend
-   oracle (`add_oracle`) and adds the guardians (`GUARDIANS`);
-2. patches `VALIDATION_REGISTRY` (commit this) and **uploads** (does not deploy) `trustline-oracle-ve`;
-3. deploys the registry's timelock, [`registry-timelock`](#registry-timelock), administering itself:
+1. deploys the registry's timelock, [`registry-timelock`](#registry-timelock), administering itself:
    proposers `TIMELOCK_PROPOSERS` (a multisig in production), extra cancellers
    `TIMELOCK_CANCELLERS`, executors `TIMELOCK_EXECUTORS` (anyone by default), one delay
    `TIMELOCK_DELAY` (34560 ledgers, about 2 days, by default);
-4. starts handing the registry over to the timelock (`begin_admin_transfer`);
-5. schedules, through the timelock, `accept_admin_transfer` on the registry. If the deployer is not
-   a proposer, it prints the call for the proposer multisig;
-6. appends an entry to [`deployments.json`](deployments.json), with the timelock.
+2. deploys `TrustlineRegistry` with the timelock as admin, the backend oracles (`BACKEND_ORACLES`)
+   and the guardians (`GUARDIANS`), and checks that its admin is the timelock;
+3. patches `VALIDATION_REGISTRY` (commit this) and **uploads** (does not deploy) `trustline-oracle-ve`;
+4. appends an entry to [`deployments.json`](deployments.json), with the timelock.
 
-After the admin transfer delay (3 days), anyone executes the operation with the `execute` command
-the script prints; the timelock then administers the registry. The deployer's guardian right is
-then revoked through the timelock (`revoke_guardian`).
+The deployer only pays: it gets no right on the registry or the timelock. On mainnet the script
+refuses to run without a proposer other than the deployer, cancellers, guardians, and a delay of at
+least 34560 ledgers; it warns when there is no guardian.
 
 ```bash
-export STELLAR_ACCOUNT=alice   # funded CLI identity = registry admin until the hand-over
+export STELLAR_ACCOUNT=alice        # funded CLI identity, pays for the deployment
+export BACKEND_ORACLES=G…           # the backend's publisher(s)
+# On mainnet, required; optional on testnet:
+# export TIMELOCK_PROPOSERS=G…       # a multisig account; default on testnet: the deployer
+# export TIMELOCK_CANCELLERS=G…,G…   # default: none (proposers can cancel)
+# export GUARDIANS=G…,G…
 # Optional:
 # export STELLAR_NETWORK=testnet
-# export BACKEND_ORACLE=G…
-# export GUARDIANS=G…,G…
-# export TIMELOCK_PROPOSERS=G…       # default: the deployer
-# export TIMELOCK_CANCELLERS=G…      # default: none
 # export TIMELOCK_EXECUTORS=G…       # default: none, anyone executes
 # export TIMELOCK_DELAY=34560        # ledgers
 
@@ -492,8 +493,10 @@ Commit & push `registry_address.rs` + `deployments.json` after a core deploy you
 Wire a sanctions list (optional):
 
 ```bash
-# Deploy sanctions-list, then:
-stellar contract invoke --id <REG> -- set_record --key "MY_KEY" --addr <SANCTIONS_ID>
+# Deploy sanctions-list, then, through the registry's timelock (schedule, then execute after its delay):
+stellar contract invoke --id <TIMELOCK> -- schedule --target <REG> --function set_record \
+  --args '[{"string":"MY_KEY"},{"address":"<SANCTIONS_ID>"}]' --predecessor 0…0 --salt <SALT> \
+  --delay <DELAY> --proposer <PROPOSER>
 stellar contract invoke --id <VE> -- set_validation_configuration \
   --trustline_enabled true --sanctions_enabled true --sanctions_key "MY_KEY"
 ```

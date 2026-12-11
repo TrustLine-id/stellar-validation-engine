@@ -3,14 +3,16 @@
 // Copyright (C) 2026 Trustline Digital Asset Ltd.
 //! Trustline Registry (Soroban).
 //!
-//! - Oracle allowlist: `add_oracle` / `remove_oracle` / `is_oracle`
+//! - Oracle allowlist: `add_oracle` / `remove_oracle` / `is_oracle` / `oracles`
 //! - Guardians: may only remove an oracle, drop a pending admin transfer or a pending change of the
 //!   admin transfer delay, at once (emergency, outside the admin's timelock)
 //! - Key → address records (sanctions lists, etc.): `set_record` / `get_record`
 //! - Enumeration: `get_all_records` via an on-chain key index
 //! - Admin transfer in two steps, after a delay (3 days initially, changed with `change_admin_transfer_delay`)
 //!
-//! Not upgradeable: every VE of the network reads `is_oracle` from this contract.
+//! Not upgradeable: every VE of the network reads `is_oracle` from this contract. Deployed with its
+//! final admin (the registry's timelock), its first oracles and its guardians, so that nobody holds it
+//! alone, even briefly.
 //!
 //! Keys are hashed with keccak256 of the UTF-8 bytes.
 
@@ -48,7 +50,8 @@ pub struct TrustlineRegistry;
 #[derive(Clone)]
 enum DataKey {
     Admin,
-    Oracle(Address),
+    /// Accounts allowed to publish proofs (`add_tx` on the engines).
+    Oracles,
     Record(BytesN<32>),
     /// Enumeration index of original string keys.
     RecordKeys,
@@ -89,17 +92,28 @@ pub enum Error {
 
 #[contractimpl]
 impl TrustlineRegistry {
-    /// The admin is also the first guardian.
-    pub fn __constructor(env: Env, admin: Address) {
+    /// `admin` should be the registry's timelock: the registry then never has a single-key admin.
+    /// `oracles` publish proofs from the start;
+    /// `guardians` remove an oracle at once. The admin is not a guardian unless listed.
+    pub fn __constructor(env: Env, admin: Address, oracles: Vec<Address>, guardians: Vec<Address>) {
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage()
             .instance()
-            .set(&DataKey::Guardians, &Vec::from_array(&env, [admin.clone()]));
+            .set(&DataKey::Oracles, &Vec::<Address>::new(&env));
+        env.storage()
+            .instance()
+            .set(&DataKey::Guardians, &Vec::<Address>::new(&env));
         env.storage()
             .persistent()
             .set(&DataKey::RecordKeys, &Vec::<String>::new(&env));
         bump_persistent(&env, &DataKey::RecordKeys);
         RegistryInit { admin }.publish(&env);
+        for oracle in oracles.iter() {
+            set_oracle(&env, oracle, true);
+        }
+        for guardian in guardians.iter() {
+            set_guardian(&env, guardian, true);
+        }
     }
 
     pub fn admin(env: Env) -> Address {
@@ -214,15 +228,7 @@ impl TrustlineRegistry {
     /// Admin: grant oracle publishing rights.
     pub fn add_oracle(env: Env, oracle: Address) {
         require_admin(&env);
-        let key = DataKey::Oracle(oracle.clone());
-        env.storage().persistent().set(&key, &true);
-        bump_persistent(&env, &key);
-        bump_instance(&env);
-        RegistryOracleUpdated {
-            oracle,
-            approved: true,
-        }
-        .publish(&env);
+        set_oracle(&env, oracle, true);
     }
 
     /// Guardian: revoke oracle publishing rights, at once. Proofs the oracle already published
@@ -232,19 +238,20 @@ impl TrustlineRegistry {
         if !Self::is_guardian(env.clone(), guardian) {
             return Err(Error::NotGuardian);
         }
-        env.storage()
-            .persistent()
-            .remove(&DataKey::Oracle(oracle.clone()));
-        bump_instance(&env);
-        RegistryOracleUpdated {
-            oracle,
-            approved: false,
-        }
-        .publish(&env);
+        set_oracle(&env, oracle, false);
         Ok(())
     }
 
-    /// Accounts allowed to `remove_oracle`. The admin is the first one.
+    /// Accounts allowed to publish proofs.
+    pub fn oracles(env: Env) -> Vec<Address> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Oracles)
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// Accounts allowed to `remove_oracle`, `cancel_admin_transfer` and
+    /// `rollback_admin_transfer_delay` at once.
     pub fn guardians(env: Env) -> Vec<Address> {
         env.storage()
             .instance()
@@ -256,43 +263,20 @@ impl TrustlineRegistry {
         Self::guardians(env).contains(&account)
     }
 
-    /// Admin: let `account` remove oracles.
+    /// Admin: let `account` act as a guardian.
     pub fn grant_guardian(env: Env, account: Address) {
         require_admin(&env);
-        let mut list = Self::guardians(env.clone());
-        if !list.contains(&account) {
-            list.push_back(account.clone());
-            env.storage().instance().set(&DataKey::Guardians, &list);
-        }
-        bump_instance(&env);
-        RegistryGuardianUpdated {
-            account,
-            enabled: true,
-        }
-        .publish(&env);
+        set_guardian(&env, account, true);
     }
 
     /// Admin: take the guardian right back from `account`.
     pub fn revoke_guardian(env: Env, account: Address) {
         require_admin(&env);
-        let mut list = Self::guardians(env.clone());
-        if let Some(i) = list.first_index_of(&account) {
-            list.remove(i);
-            env.storage().instance().set(&DataKey::Guardians, &list);
-        }
-        bump_instance(&env);
-        RegistryGuardianUpdated {
-            account,
-            enabled: false,
-        }
-        .publish(&env);
+        set_guardian(&env, account, false);
     }
 
     pub fn is_oracle(env: Env, oracle: Address) -> bool {
-        env.storage()
-            .persistent()
-            .get(&DataKey::Oracle(oracle))
-            .unwrap_or(false)
+        Self::oracles(env).contains(&oracle)
     }
 
     /// Register an address under a string key.
@@ -363,7 +347,7 @@ impl TrustlineRegistry {
     }
 
     pub fn version(_env: Env) -> u32 {
-        2
+        3
     }
 }
 
@@ -451,6 +435,35 @@ fn index_key_if_new(env: &Env, key: &String, hashed: &BytesN<32>) {
     bump_persistent(env, &seen_key);
 }
 
+/// Adds `account` to (or removes it from) the list under `key`, which lives in instance storage:
+/// these lists are short, and stay alive with the instance.
+fn set_member(env: &Env, key: &DataKey, account: &Address, member: bool) {
+    let mut list: Vec<Address> = env
+        .storage()
+        .instance()
+        .get(key)
+        .unwrap_or_else(|| Vec::new(env));
+    match (member, list.first_index_of(account)) {
+        (true, None) => list.push_back(account.clone()),
+        (false, Some(i)) => {
+            list.remove(i);
+        }
+        _ => {}
+    }
+    env.storage().instance().set(key, &list);
+    bump_instance(env);
+}
+
+fn set_oracle(env: &Env, oracle: Address, approved: bool) {
+    set_member(env, &DataKey::Oracles, &oracle, approved);
+    RegistryOracleUpdated { oracle, approved }.publish(env);
+}
+
+fn set_guardian(env: &Env, account: Address, enabled: bool) {
+    set_member(env, &DataKey::Guardians, &account, enabled);
+    RegistryGuardianUpdated { account, enabled }.publish(env);
+}
+
 fn bump_instance(env: &Env) {
     const WEEK_OF_LEDGERS: u32 = 120_960;
     let max = env.storage().max_ttl();
@@ -459,7 +472,7 @@ fn bump_instance(env: &Env) {
         .extend_ttl(max.saturating_sub(WEEK_OF_LEDGERS), max);
 }
 
-/// Bump-on-write for long-lived registry entries (oracles, records, index).
+/// Bump-on-write for long-lived registry entries (records, index).
 fn bump_persistent(env: &Env, key: &DataKey) {
     const WEEK_OF_LEDGERS: u32 = 120_960;
     let max = env.storage().max_ttl();
