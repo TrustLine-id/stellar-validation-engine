@@ -157,6 +157,7 @@ means only the protected contract can spend proofs addressed to it.
 |---|---|---|
 | `admin` | `() -> Address` | none |
 | `registry` | `() -> Address` | none |
+| `auditor` | `() -> Address` | none |
 | `version` | `() -> u32` | none |
 | `trustline_oracle_enabled` | `() -> bool` | none |
 | `sanctions_oracle_enabled` | `() -> bool` | none |

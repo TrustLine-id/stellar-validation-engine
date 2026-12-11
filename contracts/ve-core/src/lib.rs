@@ -188,6 +188,11 @@ pub fn registry(env: &Env) -> Address {
     env.storage().instance().get(&DataKey::Registry).unwrap()
 }
 
+/// Approves or rejects Pending proofs (`approve_or_reject_tx`). The admin at `init`, until `set_auditor`.
+pub fn auditor(env: &Env) -> Address {
+    env.storage().instance().get(&DataKey::Auditor).unwrap()
+}
+
 /// Current wait between `begin_admin_transfer` and `accept_admin_transfer`, including a scheduled change
 /// whose effect time has passed.
 pub fn admin_transfer_delay(env: &Env) -> u64 {

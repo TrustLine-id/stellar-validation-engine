@@ -833,3 +833,40 @@ fn only_the_admin_changes_the_registry() {
     env.mock_all_auths();
     assert_eq!(client.registry(), before);
 }
+
+#[test]
+fn admin_transfer_moves_neither_the_auditor_nor_the_pausers() {
+    let (env, admin, _oracle, _protocol, client) = setup();
+    let timelock = Address::generate(&env);
+    // `init` makes the first admin the auditor and the only pauser
+    assert_eq!(client.auditor(), admin);
+    assert_eq!(client.pausers(), Vec::from_array(&env, [admin.clone()]));
+
+    client.begin_admin_transfer(&timelock);
+    env.ledger().with_mut(|l| l.timestamp += ve_core::ADMIN_TRANSFER_DELAY_SECS);
+    client.accept_admin_transfer();
+    assert_eq!(client.admin(), timelock);
+    assert_eq!(client.auditor(), admin);
+    assert!(client.is_pauser(&admin));
+}
+
+#[test]
+fn hand_over_reassigns_the_pausers_and_the_auditor_first() {
+    let (env, admin, _oracle, _protocol, client) = setup();
+    let (timelock, pauser, auditor) = (
+        Address::generate(&env),
+        Address::generate(&env),
+        Address::generate(&env),
+    );
+    // The README's hand-over: while the deployer is still admin, no proof and no delay
+    client.grant_pauser(&pauser);
+    client.revoke_pauser(&admin);
+    client.set_auditor(&auditor);
+    client.begin_admin_transfer(&timelock);
+    env.ledger().with_mut(|l| l.timestamp += ve_core::ADMIN_TRANSFER_DELAY_SECS);
+    client.accept_admin_transfer();
+
+    assert_eq!(client.admin(), timelock);
+    assert_eq!(client.auditor(), auditor);
+    assert_eq!(client.pausers(), Vec::from_array(&env, [pauser]));
+}

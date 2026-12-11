@@ -44,6 +44,10 @@ impl ValidationEngine {
         ve_core::registry(&env)
     }
 
+    pub fn auditor(env: Env) -> Address {
+        ve_core::auditor(&env)
+    }
+
     pub fn trustline_oracle_enabled(env: Env) -> bool {
         ve_core::trustline_oracle_enabled(&env)
     }
