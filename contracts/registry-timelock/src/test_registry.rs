@@ -1,4 +1,4 @@
-//! The timelock as admin of the Trustline registry from its deployment, as `scripts/deploy-testnet.sh`
+//! The timelock as admin of the Trustline registry from its deployment, as `scripts/deploy-core.sh`
 //! sets it up.
 extern crate std;
 

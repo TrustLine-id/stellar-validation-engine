@@ -4,7 +4,7 @@ This document describes the trust model, key custody, replay protection and know
 limitations of the Trustline Validation Engine for Stellar / Soroban.
 
 It is written for integrators evaluating whether to protect a contract with Trustline,
-and for reviewers assessing the deployed testnet stack. It describes the system **as
+and for reviewers assessing the deployed stack, on mainnet and testnet. It describes the system **as
 implemented today**, not as intended. Where the current implementation is weaker than the
 target design, that is stated plainly under [Known limitations](#known-limitations).
 
@@ -62,7 +62,7 @@ Two properties are worth stating explicitly because they are load-bearing:
 
 ## Key custody
 
-**Registry.** `scripts/deploy-testnet.sh` deploys the registry's timelock first, then the
+**Registry.** `scripts/deploy-core.sh` deploys the registry's timelock first, then the
 registry with the timelock as admin, its oracles and its guardians: the deployer key only pays
 and gets no right. On testnet the proposer may be the deployer (the script's default); on
 mainnet the script refuses that, and requires cancellers, guardians and a delay of at least 48

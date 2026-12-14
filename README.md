@@ -32,7 +32,7 @@ contracts/
   trustline-oracle-ve/  # Production VE (VALIDATION_REGISTRY in WASM; mainnet, or feature `testnet`)
   sanctions-list/       # Reference sanctions list (is_sanctioned)
 scripts/
-  deploy-testnet.sh      # Deploy registry + its timelock, patch VALIDATION_REGISTRY (Trustline core)
+  deploy-core.sh         # Deploy registry + its timelock, patch VALIDATION_REGISTRY (Trustline core)
   check-wasm-hashes.sh   # Verify release WASM digests vs wasm-hashes.txt
   record-wasm-hashes.sh  # Rebuild and refresh wasm-hashes.txt
 versions.env             # pinned Rust + Stellar CLI (shared with CI)
@@ -362,7 +362,7 @@ configuration change then goes through the timelock from the start.
 The registry is shared by every VE of the network: `is_oracle` decides whose proofs they all
 accept. It is **not upgradeable**, and its admin is a standard timelock whose proposer is a
 multisig: [`registry-timelock`](#registry-timelock), OpenZeppelin's timelock controller for
-Soroban. [`scripts/deploy-testnet.sh`](#trustline-core--scriptsdeploy-testnetsh) deploys the
+Soroban. [`scripts/deploy-core.sh`](#trustline-core--scriptsdeploy-coresh) deploys the
 timelock first, then the registry with the timelock as admin, its oracles and its guardians: no
 single key ever administers the registry, not even during the deployment.
 
@@ -469,7 +469,8 @@ stellar contract build
 Builds are reproducible with the pinned Rust (`rust-toolchain.toml`) and Stellar CLI
 (`versions.env`). The sha256 digests of the release WASM must match the committed
 [`wasm-hashes.txt`](wasm-hashes.txt): clients deploy `TrustlineOracleVE` by the hash
-published in `deployments.json`, so anyone can rebuild it from the tagged commit and compare.
+published in `deployments.json`, so anyone can rebuild it and compare: each upload records the
+`source_commit` that rebuilds it (and its `cargo_features`, if any; record both after committing).
 `trustline_oracle_ve.wasm` is the mainnet engine; `check-wasm-hashes.sh` also builds the testnet
 engine (feature `testnet`, in `target/testnet`) and checks it as `trustline_oracle_ve.testnet.wasm`.
 After an intentional contract change, rebuild without a local `.cargo/config.toml` and refresh
@@ -492,10 +493,11 @@ cargo test -p trustline-registry --lib
 cargo test -p registry-timelock
 ```
 
-### Deploy (testnet)
+### Deploy
 
-#### Trustline core — `scripts/deploy-testnet.sh`
+#### Trustline core — `scripts/deploy-core.sh`
 
+The script deploys to testnet (default) or mainnet (`STELLAR_NETWORK=mainnet`).
 Every step is commented in the script. It checks every address before sending anything, then,
 in one run:
 
@@ -525,7 +527,7 @@ export BACKEND_ORACLES=G…           # the backend's publisher(s)
 # export TIMELOCK_EXECUTORS=G…       # default: none, anyone executes
 # export TIMELOCK_DELAY=34560        # ledgers
 
-./scripts/deploy-testnet.sh
+./scripts/deploy-core.sh
 ```
 
 Clients instantiate a VE with the printed `VE_WASM_HASH`:

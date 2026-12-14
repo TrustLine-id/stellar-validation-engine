@@ -15,7 +15,11 @@
         "registry_contract_id": "CCLUORGIQ4DCETWLRJ6QRBU6QEY6BEDHODHFN2IMYR4RPEYMOODQX5SW",
         "registry_version": 3,
         "registry_timelock": "CBUD2HVZRJFK6UICAREI3E5ARFY3PLKIFHWOS3IVCX6C6MIK4AN4774H",
-        "registry_timelock_wasm_hash": "348d6318946217e344fa2b31092746e5c1ef64acf24004e4ae2be684f2c8171b"
+        "registry_timelock_wasm_hash": "348d6318946217e344fa2b31092746e5c1ef64acf24004e4ae2be684f2c8171b",
+        "source_commit": "6d614cbe01c35de8cb5c08d17f6d4ae4b0d520b2",
+        "cargo_features": [
+          "testnet"
+        ]
       }
     ]
   },
@@ -28,7 +32,8 @@
         "registry_contract_id": "CCZBIQVKXPKM6RJMF27L374UGTQQ7VZQD2C5723ZUZQQCFXZAU5ASPSN",
         "registry_version": 3,
         "registry_timelock": "CA4BQRXTWIIGF6I4UKE4GSJA5DJFO2XV5SSKDWMZDPCH4TEAK5OPKSZJ",
-        "registry_timelock_wasm_hash": "348d6318946217e344fa2b31092746e5c1ef64acf24004e4ae2be684f2c8171b"
+        "registry_timelock_wasm_hash": "348d6318946217e344fa2b31092746e5c1ef64acf24004e4ae2be684f2c8171b",
+        "source_commit": "6d614cbe01c35de8cb5c08d17f6d4ae4b0d520b2"
       }
     ]
   }
