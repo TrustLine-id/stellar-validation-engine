@@ -391,10 +391,12 @@ long as the attacker wants, and the registry's administration is frozen. It cann
 else: cancelling grants nothing and changes nothing. The registry keeps working (its oracles
 publish, the engines validate, guardians still remove an oracle at once). The way out is a new
 registry with its own timelock, to which each engine moves with `update_validation_registry`.
-Keep the canceller keys on hardware wallets. A canceller is a Stellar account, so it can also hold
-a recovery signer whose weight alone reaches the account's high threshold, while the canceller
-key's does not: a stolen key is then replaced without changing the account's address, and so
-without any operation of the timelock.
+On mainnet, the cancellers are two team members' own accounts, which are also the guardians
+and signers of the proposer multisig, each held by a single key: a member vetoes with the key
+they already hold, with no dedicated account to manage. We accept the deadlock risk above. A
+recovery signer on each account would reduce it, and can be added later without any operation
+of the timelock: its weight alone reaches the account's high threshold, while the member's key
+does not, so that a stolen key is replaced without changing the account's address.
 
 **Guardians** remove an oracle, drop a pending admin transfer (`cancel_admin_transfer`) or a
 pending change of the admin transfer delay (`rollback_admin_transfer_delay`) at once, without delay
