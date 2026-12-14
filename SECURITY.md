@@ -265,9 +265,10 @@ Include where possible: affected contract and version, the deployed contract id 
 a description of the impact, and reproduction steps or a proof of concept. We aim to
 acknowledge within three business days.
 
-The contracts in this repository have **not** undergone an external security audit yet. They
-are deployed on testnet for demonstration and evaluation. Do not use them to protect assets
-of value on mainnet without an audit.
+The contracts in this repository are deployed on mainnet (see [deployments.json](deployments.json))
+and operated under the governance described above. They have **not** undergone an external
+security audit yet. Until they have, weigh this before protecting significant value with them:
+cap the value at risk, and keep your own pause and timelock on the protected contract.
 
 ---
 
