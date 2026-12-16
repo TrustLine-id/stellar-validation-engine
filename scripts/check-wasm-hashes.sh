@@ -5,6 +5,11 @@
 # deployments.json must be reproducible from this repository at a given commit.
 set -euo pipefail
 
+# sha256 of a file: sha256sum (Linux), or shasum, which is the one macOS ships
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'
+}
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXPECTED="$ROOT/wasm-hashes.txt"
 DIR="$ROOT/target/wasm32v1-none/release"
@@ -29,7 +34,7 @@ while read -r name want; do
     failed=1
     continue
   fi
-  got="$(sha256sum "$path" | awk '{print $1}')"
+  got="$(sha256_of "$path")"
   if [[ "$got" == "$want" ]]; then
     echo "OK $name"
   else
