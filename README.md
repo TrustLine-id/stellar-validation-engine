@@ -303,7 +303,9 @@ Operations on the timelock itself (its roles, delays and configuration) need a T
 at least its default delay. Any operation scheduled with at least the timelock's **escape delay**
 (recommended: 7 days) needs no proof: the timelock relies on a Validation Engine, often the one it
 administers, and can thus still repair it if that engine cannot validate proofs. Cancellers can veto
-it like any other operation.
+it like any other operation. The timelock is its own admin, for good: its delays, its configuration
+and its roles change only through operations scheduled on it, and its admin cannot be transferred or
+renounced.
 
 The timelock is itself a protected contract: register it, with the function `schedule` (value 0)
 and a policy for its proposers, on [onboarding.trustline.id](https://onboarding.trustline.id),
@@ -313,8 +315,6 @@ On Soroban:
 
 - The timelock counts its delays in **ledgers**, not seconds (about 5 seconds per
   ledger: 48 hours is about 34,560 ledgers).
-- Deploy it without an external admin (`admin = None`, the timelock then administers itself), or
-  renounce the external admin once its roles are set.
 - Like any contract, its instance and its scheduled operations must be kept alive (see
   [Storage and rent](SECURITY.md#storage-and-rent)).
 
