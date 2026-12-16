@@ -222,7 +222,8 @@ echo "==> Patching trustline-oracle-ve VALIDATION_REGISTRY"
 patch_registry_const "$REG_ID"
 
 echo "==> Building & uploading TrustlineOracleVE"
-(cd "$ROOT" && stellar contract build --package trustline-oracle-ve "${VE_FEATURES[@]}" >/dev/null)
+# ${X[@]+…}: with set -u, bash 3.2 (the one macOS ships) rejects an empty array, as on mainnet
+(cd "$ROOT" && stellar contract build --package trustline-oracle-ve ${VE_FEATURES[@]+"${VE_FEATURES[@]}"} >/dev/null)
 VE_WASM="$ROOT/target/wasm32v1-none/release/trustline_oracle_ve.wasm"
 VE_WASM_HASH="$(stellar contract upload --wasm "$VE_WASM" --network "$NETWORK" --source-account "$SOURCE" | strip_quotes)"
 echo "VE_WASM_HASH=$VE_WASM_HASH"
