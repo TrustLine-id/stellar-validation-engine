@@ -16,6 +16,11 @@ fn setup() -> (Env, Address, TrustlineRegistryClient<'static>) {
     (env, admin, client)
 }
 
+/// The account whose signature the last call required, `None` if it required none.
+fn signer(env: &Env) -> Option<Address> {
+    env.auths().first().map(|(account, _)| account.clone())
+}
+
 #[test]
 fn constructor_sets_the_admin_oracles_and_guardians() {
     let env = Env::default();
@@ -321,4 +326,33 @@ fn canceling_an_admin_transfer_needs_the_caller_signature() {
     assert!(client.try_rollback_admin_transfer_delay(&guardian).is_err());
     assert!(client.pending_admin().is_some());
     assert!(client.pending_admin_transfer_delay().is_some());
+}
+
+#[test]
+fn changes_need_the_signature_of_the_admin() {
+    use soroban_sdk::testutils::Ledger as _;
+    let (env, admin, client) = setup();
+    let (account, new_admin) = (Address::generate(&env), Address::generate(&env));
+    let key = String::from_str(&env, "SANCTIONS");
+
+    client.set_record(&key, &account);
+    assert_eq!(signer(&env), Some(admin.clone()));
+    client.remove_record(&key);
+    assert_eq!(signer(&env), Some(admin.clone()));
+    client.add_oracle(&account);
+    assert_eq!(signer(&env), Some(admin.clone()));
+    client.grant_guardian(&account);
+    assert_eq!(signer(&env), Some(admin.clone()));
+    client.revoke_guardian(&account);
+    assert_eq!(signer(&env), Some(admin.clone()));
+    client.begin_admin_transfer(&new_admin);
+    assert_eq!(signer(&env), Some(admin));
+
+    // The new admin signs to accept, then signs the changes
+    env.ledger()
+        .with_mut(|l| l.timestamp += ADMIN_TRANSFER_DELAY_SECS);
+    client.accept_admin_transfer();
+    assert_eq!(signer(&env), Some(new_admin.clone()));
+    client.set_record(&key, &account);
+    assert_eq!(signer(&env), Some(new_admin));
 }

@@ -5,11 +5,14 @@ extern crate std;
 // Copyright (C) 2026 Trustline Digital Asset Ltd.
 use super::*;
 use soroban_sdk::{
+    contract, contractimpl,
     testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
     Address, Bytes, BytesN, Env, IntoVal, String,
 };
 use trustline_registry::TrustlineRegistry;
-use trustline_sdk::{intent_id, ValidationMode};
+use trustline_sdk::{
+    encode_intent, intent_id, require_trustline_addrs, set_validation_engine, ValidationMode,
+};
 
 fn setup() -> (
     Env,
@@ -869,4 +872,124 @@ fn hand_over_reassigns_the_pausers_and_the_auditor_first() {
     assert_eq!(client.admin(), timelock);
     assert_eq!(client.auditor(), auditor);
     assert_eq!(client.pausers(), Vec::from_array(&env, [pauser]));
+}
+
+/// The account whose signature the last call required, `None` if it required none.
+fn signer(env: &Env) -> Option<Address> {
+    env.auths().first().map(|(account, _)| account.clone())
+}
+
+#[test]
+fn each_action_needs_the_signature_of_its_role() {
+    let (env, admin, oracle, protocol, client) = setup();
+    let (auditor, pauser) = (Address::generate(&env), Address::generate(&env));
+    let sender = Address::generate(&env);
+    let data = Bytes::from_slice(&env, b"pay");
+    let id = intent_id(&env, ValidationMode::Dapp, &sender, &protocol, 1, &data);
+    let policy = BytesN::from_array(&env, &[0u8; 32]);
+
+    client.set_auditor(&auditor);
+    assert_eq!(signer(&env), Some(admin.clone()));
+    client.grant_pauser(&pauser);
+    assert_eq!(signer(&env), Some(admin.clone()));
+    client.revoke_pauser(&pauser);
+    assert_eq!(signer(&env), Some(admin.clone()));
+    client.set_validation_configuration(&true, &false, &None);
+    assert_eq!(signer(&env), Some(admin));
+
+    client.add_tx(&oracle, &id, &policy, &env.ledger().timestamp(), &true);
+    assert_eq!(signer(&env), Some(oracle));
+    client.approve_or_reject_tx(&id, &true);
+    assert_eq!(signer(&env), Some(auditor));
+    client.require_trustline(&protocol, &sender, &1, &data);
+    assert_eq!(signer(&env), Some(protocol));
+}
+
+/// Moves time forward, with a ledger every 5 seconds: the storage of a proof expires with ledgers.
+fn wait(env: &Env, secs: u64) {
+    env.ledger().with_mut(|l| {
+        l.timestamp += secs;
+        l.sequence_number += (secs / 5) as u32;
+    });
+}
+
+#[test]
+fn a_proof_lasts_exactly_as_long_as_its_validity() {
+    // Validity of `setup`, from the oracle's timestamp or from the auditor's approval
+    for (approval_required, validity) in [(false, 1_800), (true, 432_000)] {
+        let (env, _admin, oracle, protocol, client) = setup();
+        let sender = Address::generate(&env);
+        let data = Bytes::from_slice(&env, b"pay");
+        let id = intent_id(&env, ValidationMode::Dapp, &sender, &protocol, 1, &data);
+        let policy = BytesN::from_array(&env, &[0u8; 32]);
+        let state = || client.get_tx_state(&sender, &id, &Vec::new(&env));
+
+        let now = env.ledger().timestamp();
+        client.add_tx(&oracle, &id, &policy, &now, &approval_required);
+        if approval_required {
+            wait(&env, 1_790);
+            client.approve_or_reject_tx(&id, &true);
+        }
+        wait(&env, validity - 1);
+        assert_eq!(state(), TxState::Approved);
+        wait(&env, 1);
+        assert_eq!(state(), TxState::Expired);
+        assert_eq!(
+            client.try_require_trustline(&protocol, &sender, &1, &data),
+            Err(Ok(Error::NotApproved))
+        );
+    }
+}
+
+/// A protected contract, written with the published `trustline-sdk`.
+#[contract]
+struct Payments;
+
+#[contractimpl]
+impl Payments {
+    pub fn __constructor(env: Env, validation_engine: Address) {
+        set_validation_engine(&env, &validation_engine);
+    }
+
+    pub fn pay(env: Env, sender: Address, to: Address, amount: i128) {
+        sender.require_auth();
+        require_trustline_addrs!(env, sender, amount, "pay"(to, amount), [to]);
+    }
+}
+
+#[test]
+fn a_published_proof_lets_the_protected_contract_run_once() {
+    let (env, _admin, oracle, _protocol, client) = setup();
+    let payments = PaymentsClient::new(&env, &env.register(Payments, (&client.address,)));
+    let (sender, to) = (Address::generate(&env), Address::generate(&env));
+    let other = Address::generate(&env);
+    let amount: i128 = 100;
+    // What the backend computes from `pay(address,i128)` and its arguments
+    let data = encode_intent(&env, "pay", (to.clone(), amount));
+    let id = intent_id(
+        &env,
+        ValidationMode::Dapp,
+        &sender,
+        &payments.address,
+        amount,
+        &data,
+    );
+    let policy = BytesN::from_array(&env, &[0u8; 32]);
+
+    assert!(payments.try_pay(&sender, &to, &amount).is_err());
+    client.add_tx(&oracle, &id, &policy, &env.ledger().timestamp(), &false);
+
+    // The proof is for this sender, recipient and amount
+    assert!(payments.try_pay(&other, &to, &amount).is_err());
+    assert!(payments.try_pay(&sender, &other, &amount).is_err());
+    assert!(payments.try_pay(&sender, &to, &(amount + 1)).is_err());
+    // Only the protected contract spends it
+    env.set_auths(&[]);
+    assert!(client
+        .try_require_trustline(&payments.address, &sender, &amount, &data)
+        .is_err());
+    env.mock_all_auths();
+
+    payments.pay(&sender, &to, &amount);
+    assert!(payments.try_pay(&sender, &to, &amount).is_err());
 }
