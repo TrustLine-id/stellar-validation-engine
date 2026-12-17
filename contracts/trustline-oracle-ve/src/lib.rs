@@ -137,14 +137,19 @@ impl TrustlineOracleVE {
         ve_core::paused(&env)
     }
 
+    /// Ledger timestamp of the current pause, to pass to `unpause`; 0 when not paused.
+    pub fn paused_at(env: Env) -> u64 {
+        ve_core::paused_at(&env)
+    }
+
     /// Fail-closed emergency stop, by a pauser (see `ve_core::pause`).
     pub fn pause(env: Env, pauser: Address) -> Result<(), Error> {
         ve_core::pause(&env, pauser)
     }
 
-    /// Lift the emergency stop (admin only).
-    pub fn unpause(env: Env) -> Result<(), Error> {
-        ve_core::unpause(&env)
+    /// Lift the emergency stop started at `pause_timestamp`, i.e. `paused_at` (admin only).
+    pub fn unpause(env: Env, pause_timestamp: u64) -> Result<(), Error> {
+        ve_core::unpause(&env, pause_timestamp)
     }
 
     pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) {

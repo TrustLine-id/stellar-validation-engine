@@ -174,10 +174,11 @@ means only the protected contract can spend proofs addressed to it.
 | `update_validation_registry` | `(new_registry: Address)` | `admin` |
 | `upgrade` | `(new_wasm_hash: BytesN<32>)` | `admin` |
 | `paused` | `() -> bool` | none |
+| `paused_at` | `() -> u64` | none (timestamp of the current pause, 0 when not paused) |
 | `pausers` / `is_pauser` | `() -> Vec<Address>` / `(account: Address) -> bool` | none |
 | `grant_pauser` / `revoke_pauser` | `(account: Address)` | `admin` |
 | `pause` | `(pauser: Address) -> Result<(), Error>` | `pauser`, and must be a pauser |
-| `unpause` | `() -> Result<(), Error>` | `admin` |
+| `unpause` | `(pause_timestamp: u64) -> Result<(), Error>` | `admin`; `pause_timestamp` must be `paused_at()` |
 
 The admin changes in two steps: the admin calls `begin_admin_transfer(new_admin)`, then `new_admin` signs `accept_admin_transfer`
 once `admin_transfer_delay` (3 days initially) has passed. Until then the current admin keeps every
@@ -225,6 +226,12 @@ keep working while the engine is paused, so `revoke_pauser` can run before `unpa
 [Incident response](#incident-response)). Events:
 `["cfg", "pauser"]` (`account`, `enabled`), `["cfg", "pause"]` (`pauser`), `["cfg", "unpause"]`
 (`admin`). The pause survives `upgrade`.
+
+`unpause` names the pause it lifts: it takes the ledger timestamp of the current pause, `paused_at()`
+(0 when the engine is not paused), and fails with
+`NotCurrentPause` (14) for any other value. An `unpause` scheduled on the timelock therefore works for
+one incident only: if two proposers each schedule one, the second cannot lift a later pause, and
+none can be prepared in advance, since the timestamp is only known once the engine is paused.
 
 ### trustline-registry
 
@@ -350,8 +357,8 @@ configuration change then goes through the timelock from the start.
 - **A pauser keeps the engine paused.** `pause` is immediate, and a compromised pauser can pause
   again after every `unpause`. While the engine is paused it rejects every proof, which is why
   `revoke_pauser` and `unpause` are configured without one in the timelock: schedule
-  `revoke_pauser(<pauser>)`, then `unpause` with the `revoke_pauser` operation as `predecessor`,
-  so that the engine resumes only once the pauser is gone. Admin functions keep working while the
+  `revoke_pauser(<pauser>)`, then `unpause(<paused_at>)` with the
+  `revoke_pauser` operation as `predecessor`, so that the engine resumes only once the pauser is gone. Admin functions keep working while the
   engine is paused.
 - **The registry changes.** Every engine of the network reads `is_oracle` from the Trustline
   registry, whose changes wait on its own timelock (at least 48 hours) and can be watched. If a
@@ -432,6 +439,7 @@ invoked the engine, so a firewall or a protected contract will trap with the eng
 | 11 | `NotPaused` | `unpause` was called on an engine that is not paused. |
 | 12 | `NoPendingAdmin` | `accept_admin_transfer` or `cancel_admin_transfer` without a pending transfer (never started, cancelled, or already accepted). |
 | 13 | `AdminTransferNotReady` | `accept_admin_transfer` before `accept_after`: the admin transfer delay has not passed. |
+| 14 | `NotCurrentPause` | `unpause` was called with another timestamp than `paused_at()`: it names an earlier pause. |
 
 `TxState` values returned by `get_tx_state`: `Approved`, `Rejected`, `Expired`, `Pending`,
 `Unknown`. `Unknown` means no entry exists, which is also what an archived or already

@@ -89,6 +89,8 @@ pub enum DataKey {
     AdminTransferDelay,
     /// Change of the admin transfer delay scheduled by `change_admin_transfer_delay`.
     PendingAdminDelay,
+    /// Ledger timestamp of the current pause, to pass to `unpause`.
+    PausedAt,
 }
 
 /// An admin transfer waiting for the new admin to accept it.
@@ -129,6 +131,8 @@ pub enum Error {
     NoPendingAdmin = 12,
     /// The admin transfer delay has not elapsed yet.
     AdminTransferNotReady = 13,
+    /// `unpause` names another pause than the current one (`paused_at`).
+    NotCurrentPause = 14,
 }
 
 pub fn init(
@@ -444,6 +448,14 @@ pub fn paused(env: &Env) -> bool {
         .unwrap_or(false)
 }
 
+/// Ledger timestamp of the current pause, to pass to `unpause`; 0 when the engine is not paused.
+pub fn paused_at(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::PausedAt)
+        .unwrap_or(0)
+}
+
 /// Pauser: fail-closed emergency stop. While paused, `require_trustline*` fails with `Paused`,
 /// `check_*` return false, `get_tx_state` returns `Rejected` and `add_tx` is refused, whatever the
 /// validation configuration. Kept apart from the admin so that it acts at once even when the admin
@@ -457,19 +469,28 @@ pub fn pause(env: &Env, pauser: Address) -> Result<(), Error> {
         return Err(Error::Paused);
     }
     env.storage().instance().set(&DataKey::Paused, &true);
+    env.storage()
+        .instance()
+        .set(&DataKey::PausedAt, &env.ledger().timestamp());
     bump_instance(env);
     Paused { pauser }.publish(env);
     Ok(())
 }
 
-/// Admin: lift the emergency stop.
-pub fn unpause(env: &Env) -> Result<(), Error> {
+/// Admin: lift the emergency stop started at `pause_timestamp` (`paused_at`). Naming the pause keeps an
+/// `unpause` left over from an earlier incident, e.g. a second one still scheduled on the admin's
+/// timelock, from lifting a later pause.
+pub fn unpause(env: &Env, pause_timestamp: u64) -> Result<(), Error> {
     let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
     admin.require_auth();
     if !paused(env) {
         return Err(Error::NotPaused);
     }
+    if pause_timestamp != paused_at(env) {
+        return Err(Error::NotCurrentPause);
+    }
     env.storage().instance().set(&DataKey::Paused, &false);
+    env.storage().instance().remove(&DataKey::PausedAt);
     bump_instance(env);
     Unpaused { admin }.publish(env);
     Ok(())
@@ -487,7 +508,7 @@ pub fn upgrade(env: &Env, new_wasm_hash: BytesN<32>) {
 }
 
 pub fn version(_env: &Env) -> u32 {
-    3
+    4
 }
 
 pub fn compute_intent_id(

@@ -329,6 +329,18 @@
                       "key": {
                         "vec": [
                           {
+                            "symbol": "PausedAt"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u64": "0"
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
                             "symbol": "Pausers"
                           }
                         ]

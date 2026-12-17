@@ -519,6 +519,8 @@ fn pauser_stops_every_check_and_only_the_admin_resumes() {
     client.pause(&pauser);
     assert_eq!(last_event_topics(&env, &client.address), topics(&env, "cfg", "pause"));
     assert!(client.paused());
+    let paused_at = client.paused_at();
+    assert_eq!(paused_at, ts);
 
     // Fail closed: the approved proof can neither be read as approved nor be spent.
     let none = Vec::new(&env);
@@ -535,22 +537,58 @@ fn pauser_stops_every_check_and_only_the_admin_resumes() {
     let unpause = MockAuthInvoke {
         contract: &contract_id,
         fn_name: "unpause",
-        args: ().into_val(&env),
+        args: (paused_at,).into_val(&env),
         sub_invokes: &[],
     };
     assert!(client
         .mock_auths(&[MockAuth { address: &pauser, invoke: &unpause }])
-        .try_unpause()
+        .try_unpause(&paused_at)
         .is_err());
     client
         .mock_auths(&[MockAuth { address: &admin, invoke: &unpause }])
-        .unpause();
+        .unpause(&paused_at);
     assert_eq!(last_event_topics(&env, &client.address), topics(&env, "cfg", "unpause"));
     assert!(!client.paused());
+    assert_eq!(client.paused_at(), 0);
 
     env.mock_all_auths();
-    assert_eq!(client.try_unpause(), Err(Ok(Error::NotPaused)));
     client.require_trustline(&protocol, &sender, &value, &data);
+}
+
+#[test]
+fn unpause_only_lifts_the_pause_it_names() {
+    let (env, admin, _oracle, _protocol, client) = setup();
+    env.ledger().with_mut(|l| l.timestamp = 1_000_000);
+    assert_eq!(client.try_unpause(&0), Err(Ok(Error::NotPaused)));
+
+    client.pause(&admin);
+    let first = client.paused_at();
+    assert_eq!(client.try_unpause(&0), Err(Ok(Error::NotCurrentPause)));
+    client.unpause(&first);
+
+    // Used a second time, it neither runs on a running engine nor lifts the next pause.
+    assert_eq!(client.try_unpause(&first), Err(Ok(Error::NotPaused)));
+    env.ledger().with_mut(|l| l.timestamp += 3_600);
+    client.pause(&admin);
+    assert_eq!(client.try_unpause(&first), Err(Ok(Error::NotCurrentPause)));
+    assert!(client.paused());
+
+    client.unpause(&client.paused_at());
+    assert!(!client.paused());
+}
+
+/// An engine paused before it was upgraded to this version has no recorded timestamp.
+#[test]
+fn an_engine_paused_before_paused_at_existed_resumes_with_zero() {
+    let (env, admin, _oracle, _protocol, client) = setup();
+    env.ledger().with_mut(|l| l.timestamp = 1_000_000);
+    client.pause(&admin);
+    env.as_contract(&client.address, || {
+        env.storage().instance().remove(&ve_core::DataKey::PausedAt)
+    });
+    assert_eq!(client.paused_at(), 0);
+    client.unpause(&0);
+    assert!(!client.paused());
 }
 
 #[test]
@@ -613,9 +651,11 @@ fn pause_fails_closed_even_with_the_oracle_disabled() {
 fn upgrade_keeps_the_pause() {
     let (env, admin, _oracle, _protocol, client) = setup();
     client.pause(&admin);
+    let paused_at = client.paused_at();
     let wasm_hash = upload_validation_engine_wasm(&env);
     client.upgrade(&wasm_hash);
     assert!(client.paused());
+    assert_eq!(client.paused_at(), paused_at);
     assert_eq!(client.pausers(), Vec::from_array(&env, [admin]));
 }
 
