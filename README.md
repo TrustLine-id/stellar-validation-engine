@@ -300,8 +300,12 @@ Recommended per-operation configuration of the timelock for the engine:
 | `pause` | not through the timelock | no (pausers only) |
 
 Operations on the timelock itself (its roles, delays and configuration) need a Trustline proof and
-at least its default delay. Any operation scheduled with at least the timelock's **escape delay**
-(recommended: 7 days) needs no proof: the timelock relies on a Validation Engine, often the one it
+at least its default delay. Any other operation must be configured, or the timelock refuses it: list
+every function you may need, including the ones meant for repairs. An operation that is ready but not
+executed within the timelock's grace period (recommended: 30 days) expires.
+
+A configured operation, or one on the timelock itself, needs no proof when it is scheduled with at
+least the timelock's **escape delay** (recommended: 7 days): the timelock relies on a Validation Engine, often the one it
 administers, and can thus still repair it if that engine cannot validate proofs. Cancellers can veto
 it like any other operation. The timelock is its own admin, for good: its delays, its configuration
 and its roles change only through operations scheduled on it, and its admin cannot be transferred or

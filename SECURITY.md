@@ -81,8 +81,9 @@ onboarding.
 **The timelock relies on the engine it administers.** A `trustlined-timelock` checks its
 proposers with a Validation Engine, often the one it administers. If that engine cannot validate
 proofs (paused, its oracle removed, a proposer locked out), operations that need a proof cannot
-be scheduled. Its escape delay (recommended: 7 days) lets proposers schedule any operation
-without a proof, under the cancellers' veto, so the engine can always be repaired. `revoke_pauser`
+be scheduled. Its escape delay (recommended: 7 days) lets proposers schedule any
+operation configured on it, or on the timelock itself, without a proof, under the cancellers' veto,
+so the engine can always be repaired: configure the functions meant for repairs. `revoke_pauser`
 and `unpause` are configured without a proof for the same reason (README, *Incident response*).
 
 **Registry in production.** The registry admin is a standard timelock (OpenZeppelin's timelock
