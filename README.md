@@ -303,6 +303,7 @@ Recommended per-operation configuration of the timelock for the engine:
 | `grant_pauser`, `rollback_admin_transfer_delay` | default | yes |
 | `revoke_pauser` | default | **no**: it must be possible while the engine is paused (see [Incident response](#incident-response)) |
 | `accept_admin_transfer` | default | **no**: it only completes a transfer the current admin started |
+| `cancel_admin_transfer` | short, below the engine's admin transfer delay (3 days initially), or it comes too late | **no**: it only drops a pending transfer, and must be possible while the engine is paused, as accepting the transfer is |
 | `unpause` | short | **no**: while the engine is paused it rejects every proof, so resuming must not need one |
 | `pause` | not through the timelock | no (pausers only) |
 
